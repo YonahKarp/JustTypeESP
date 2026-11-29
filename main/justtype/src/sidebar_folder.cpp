@@ -1,6 +1,7 @@
 #include "sidebar_folder.h"
 #include "backup/backup.h"
 #include "file_manager.h"
+#include "recently_deleted.h"
 #include <algorithm>
 #include <dirent.h>
 #include <sys/stat.h>
@@ -273,7 +274,8 @@ bool delete_folder(const std::string& user_files_dir, const std::string& folder_
             std::string file_path = folder_path + "/" + name;
             if (name.size() > 4 && name.substr(name.size() - 4) == ".txt") {
                 std::string deleted_name = folder_name + "__" + name;
-                std::string deleted_path = recently_deleted_dir + "/" + deleted_name;
+                std::string deleted_path = unique_deleted_path(recently_deleted_dir, deleted_name);
+                if (deleted_path.empty()) { closedir(dir); return false; }
                 if (std::rename(file_path.c_str(), deleted_path.c_str()) != 0) {
                     closedir(dir);
                     return false;

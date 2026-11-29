@@ -20,6 +20,7 @@ struct EditorState {
     lv_obj_t* status_bar = nullptr;
     lv_obj_t* filename_label = nullptr;
     lv_obj_t* word_count_label = nullptr;
+    lv_obj_t* clock_label = nullptr;
     lv_obj_t* backup_progress_container = nullptr;
     lv_obj_t* backup_progress_label = nullptr;
     lv_obj_t* backup_progress_bar = nullptr;

@@ -1,6 +1,10 @@
 #include "serial_export.h"
 #include "backup/backup.h"
 #include "driver/uart.h"
+#if CONFIG_LEAF_DISPLAY_ER_TFT050_9
+#include "driver/usb_serial_jtag.h"
+#include "driver/usb_serial_jtag_vfs.h"
+#endif
 #include "esp_log.h"
 #include <cstdio>
 #include <cstring>
@@ -11,6 +15,20 @@
 namespace serial_export {
 namespace {
 bool ready = false;
+void write_bytes(const char *data, size_t size) {
+#if CONFIG_LEAF_DISPLAY_ER_TFT050_9
+    usb_serial_jtag_write_bytes(data, size, portMAX_DELAY);
+#else
+    uart_write_bytes(UART_NUM_0, data, size);
+#endif
+}
+int read_byte(unsigned char *byte) {
+#if CONFIG_LEAF_DISPLAY_ER_TFT050_9
+    return usb_serial_jtag_read_bytes(byte, 1, 0);
+#else
+    return uart_read_bytes(UART_NUM_0, byte, 1, 0);
+#endif
+}
 std::string command;
 std::string token;
 std::string hex(const unsigned char* bytes, size_t size) {
@@ -25,7 +43,7 @@ std::string hex(const unsigned char* bytes, size_t size) {
 }
 void frame(const std::string& message) {
     const std::string line = "\n@JT " + token + " " + message + "\n";
-    uart_write_bytes(UART_NUM_0, line.data(), line.size());
+    write_bytes(line.data(), line.size());
 }
 bool walk(const std::string& root, const std::string& relative, unsigned depth) {
     if (depth > 16) return false;
@@ -70,14 +88,22 @@ bool walk(const std::string& root, const std::string& relative, unsigned depth) 
 }
 }
 bool init() {
+#if CONFIG_LEAF_DISPLAY_ER_TFT050_9
+    usb_serial_jtag_driver_config_t config = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
+    config.tx_buffer_size = 4096;
+    config.rx_buffer_size = 1024;
+    ready = usb_serial_jtag_driver_install(&config) == ESP_OK;
+    if (ready) usb_serial_jtag_vfs_use_driver();
+#else
     ready = uart_driver_install(UART_NUM_0, 1024, 2048, 0, nullptr, 0) == ESP_OK;
+#endif
     if (!ready) ESP_LOGE("serial_export", "USB serial export unavailable");
     return ready;
 }
 bool requested() {
     if (!ready) return false;
     unsigned char ch;
-    while (uart_read_bytes(UART_NUM_0, &ch, 1, 0) == 1) {
+    while (read_byte(&ch) == 1) {
         if (ch == '\n') {
             if (command == "JTBACKUP") {
                 command.clear();
@@ -111,6 +137,10 @@ void send_documents(const char* root, bool saved) {
     if (!saved) frame("ERROR Save_failed");
     else if (!walk(root, "", 0)) frame("ERROR Read_failed");
     else frame("DONE");
+#if CONFIG_LEAF_DISPLAY_ER_TFT050_9
+    usb_serial_jtag_wait_tx_done(portMAX_DELAY);
+#else
     uart_wait_tx_done(UART_NUM_0, portMAX_DELAY);
+#endif
 }
 }

@@ -1,4 +1,5 @@
 #include "keyboard_config.h"
+#include "keyboard_remap.h"
 #ifdef LEAF_CONTENT_RUNTIME
 #include "justtype/src/content.h"
 #endif
@@ -12,8 +13,8 @@ namespace {
 int selected = 0;
 uint32_t accent = 0;
 const uint8_t defaults[] = {0x09, 0x17, 0x04, 0x06, 0x1b, 0x19,
-                            0x2e, 0x2d, 0x05, 0x11, 0x12};
-uint16_t bindings[action_count] = {0x109,0x117,0x104,0x106,0x11b,0x119,0x12e,0x12d,0x105,0x111,0x112};
+                            0x2e, 0x2d, 0x05, 0x11, 0x12, 0x15};
+uint16_t bindings[action_count] = {0x109,0x117,0x104,0x106,0x11b,0x119,0x12e,0x12d,0x105,0x111,0x112,0x115};
 uint16_t encode(uint8_t usage, platform::KeyModifiers mods) {
     return usage | (mods.ctrl ? 0x100 : 0) | (mods.alt ? 0x200 : 0) | (mods.shift ? 0x400 : 0);
 }
@@ -34,11 +35,11 @@ platform::KeyModifiers decode_modifiers(uint16_t binding) {
 const platform::KeyCode actions[] = {
     platform::KeyCode::F, platform::KeyCode::T,      platform::KeyCode::A, platform::KeyCode::C,      platform::KeyCode::X,
     platform::KeyCode::V, platform::KeyCode::Equals, platform::KeyCode::Minus,
-    platform::KeyCode::B, platform::KeyCode::N, platform::KeyCode::O};
+    platform::KeyCode::B, platform::KeyCode::N, platform::KeyCode::O, platform::KeyCode::RerunSetup};
 const char *names[] = {
     "Search", "Cycle theme", "Select all",   "Copy",
     "Cut",    "Paste",        "Larger font", "Smaller font", "Back up now",
-    "New file", "Open file"};
+    "New file", "Open file", "Rerun setup"};
 std::string utf8(uint32_t c) {
     std::string s;
     if (c < 128)
@@ -178,7 +179,7 @@ platform::KeyCode shortcut(uint8_t u, platform::KeyModifiers mods) {
 }
 bool save() {
     std::ofstream f("/spiffs/user_files/.keyboard.tmp");
-    f << 5 << ' ' << selected;
+    f << 6 << ' ' << selected;
     for (auto u : bindings)
         f << ' ' << int(u);
     f << '\n';
@@ -188,10 +189,10 @@ bool save() {
 }
 void load() {
     std::ifstream f("/spiffs/user_files/.keyboard"); int version, n; int values[action_count]{};
-    if (!(f >> version >> n) || (version < 1 || version > 5) || n < 0 || n >= layout_count) return;
+    if (!(f >> version >> n) || (version < 1 || version > 6) || n < 0 || n >= layout_count) return;
     // Versions 1-4 included QR export at index 2. Discard only that action;
     // all other saved bindings, including custom modifiers, keep their action.
-    const int stored_count = version == 1 ? 9 : version == 2 ? 10 : version <= 4 ? 12 : action_count;
+    const int stored_count = version == 1 ? 9 : version == 2 ? 10 : version <= 4 ? 12 : version == 5 ? 11 : action_count;
     int count = 0;
     for (int i = 0; i < stored_count; ++i) {
         int value;
@@ -233,11 +234,12 @@ std::string text(uint8_t u, bool shift, bool altgr, bool caps) {
         return {};
 #ifdef LEAF_CONTENT_RUNTIME
     uint32_t base=plain[0][index], translated=base;bool spanish=false, ignored=false;
-    const bool downloaded=content::layout_key(index,false,translated,spanish);
+    const bool downloaded=!keyboard_remap::editing && content::layout_key(index,false,translated,spanish);
     if(downloaded)base=translated;
 #else
-    bool spanish=selected==3;
-    uint32_t base = plain[selected][index];
+    const int active_layout=keyboard_remap::editing ? 0 : selected;
+    bool spanish=active_layout==3;
+    uint32_t base = plain[active_layout][index];
 #endif
     if (caps &&
         ((base >= 'a' && base <= 'z') || (base >= 0x430 && base <= 0x44f) ||
@@ -247,7 +249,7 @@ std::string text(uint8_t u, bool shift, bool altgr, bool caps) {
     uint32_t c=(shift?shifted:plain)[0][index];
     if(downloaded)content::layout_key(index,shift,c,ignored);
 #else
-    uint32_t c = (shift ? shifted : plain)[selected][index];
+    uint32_t c = (shift ? shifted : plain)[active_layout][index];
 #endif
     if (spanish && altgr) {
         switch (u) {

@@ -9,10 +9,17 @@ menu "Leaf display"
 
         config LEAF_DISPLAY_5_INCH
             bool "ESP32-8048S050 (5 inch)"
+
+        config LEAF_DISPLAY_ER_TFT050_9
+            bool "Waveshare 27686 + EastRising ER-TFT050-9 (854x480 landscape)"
+            help
+                Uses the installed breakout wiring verified by lcd_leaf, native
+                ST7701S RGB565 scanout, and software rotation to landscape.
     endchoice
 
     choice LEAF_LCD_TIMING
         prompt "RGB LCD timing preset"
+        depends on !LEAF_DISPLAY_ER_TFT050_9
         default LEAF_LCD_TIMING_COMPARISON
         help
             Select the timing preset for the ESP32-8048S070 comparison.

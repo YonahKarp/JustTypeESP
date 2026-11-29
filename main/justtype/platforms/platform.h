@@ -8,6 +8,7 @@ namespace platform {
 
 enum class KeyCode {
     Unknown = 0,
+    RerunSetup,
     A,
     B,
     P,

@@ -1,4 +1,5 @@
 #include "backup/backup.h"
+#include "leaf_clock.h"
 #include "international_font.h"
 #include "content.h"
 #include "editor.h"
@@ -123,8 +124,21 @@ void create_editor_ui(EditorState& state, lv_obj_t* parent) {
     lv_obj_set_style_bg_color(state.backup_progress_bar, theme.sidebar_btn_hover, LV_PART_MAIN);
     lv_obj_set_style_bg_color(state.backup_progress_bar, theme.battery_good, LV_PART_INDICATOR);
     
+    auto *status_right=lv_obj_create(state.status_bar);lv_obj_remove_style_all(status_right);
+    lv_obj_set_size(status_right,130,26);lv_obj_set_flex_flow(status_right,LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(status_right,LV_FLEX_ALIGN_END,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(status_right,8,0);
+    state.clock_label=lv_label_create(status_right);lv_obj_set_style_text_font(state.clock_label,get_ui_font(16),0);
+    lv_obj_set_style_text_color(state.clock_label,theme.text_dim,0);lv_label_set_text(state.clock_label,"--:--");
+    auto update_clock=[](lv_timer_t *timer){
+      auto *label=static_cast<lv_obj_t *>(lv_timer_get_user_data(timer));char text[16]="--:--";
+      std::tm local{};if(leaf_clock::available() && leaf_clock::local(local))std::strftime(text,sizeof(text),"%I:%M %p",&local);
+      if(std::strcmp(lv_label_get_text(label),text)!=0)lv_label_set_text(label,text);
+    };
+    auto *clock_timer=lv_timer_create(update_clock,1000,state.clock_label);update_clock(clock_timer);
+    lv_obj_add_event_cb(state.clock_label,[](lv_event_t *e){lv_timer_delete(static_cast<lv_timer_t *>(lv_event_get_user_data(e)));},LV_EVENT_DELETE,clock_timer);
     lv_color_t fill_color = state.battery.percent > 20 ? theme.battery_good : theme.battery_low;
-    create_battery_icon(state.battery, state.status_bar, state.battery.percent, theme.battery_border, fill_color);
+    create_battery_icon(state.battery, status_right, state.battery.percent, theme.battery_border, fill_color);
     
     state.textarea = lv_textarea_create(main_container);
     lv_obj_set_size(state.textarea, LV_PCT(100), LV_PCT(100));
@@ -338,6 +352,7 @@ void update_editor_theme(EditorState& state, int dark) {
     if (state.word_count_label) {
         lv_obj_set_style_text_color(state.word_count_label, theme.text_dim, 0);
     }
+    if (state.clock_label) lv_obj_set_style_text_color(state.clock_label, theme.text_dim, 0);
     if (state.backup_progress_bar) {
         lv_obj_set_style_text_color(state.backup_progress_label, theme.text_dim, 0);
         lv_obj_set_style_bg_color(state.backup_progress_bar, theme.sidebar_btn_hover, LV_PART_MAIN);

@@ -1,5 +1,6 @@
 #include "keyboard_input.h"
 #include "keyboard_config.h"
+#include "keyboard_remap.h"
 
 #include <algorithm>
 #include <cstring>
@@ -29,6 +30,7 @@ platform::KeyModifiers active_modifiers = {};
 bool current_shortcut_event = false;
 bool caps_lock = false;
 platform::KeyCode active_keys[256] = {};
+uint8_t active_usages[256] = {};
 uint32_t lv_key = 0;
 lv_indev_state_t lv_state = LV_INDEV_STATE_RELEASED;
 uint32_t lv_read_key = 0;
@@ -127,32 +129,39 @@ void update_modifiers(uint8_t bits) {
 }
 
 void emit_key(uint8_t usage, bool down) {
-    if (down && usage == 0x39) caps_lock = !caps_lock;
-    if (down && usage == 0x2a && keyboard_config::cancel_composition()) return;
+    const uint8_t physical=keyboard_remap::source(usage);
+    const auto &entry=keyboard_remap::active[physical];
+    bool shifted=active_modifiers.shift;
+    if(caps_lock && physical && entry.plain && ((entry.plain>='a' && entry.plain<='z') || (entry.plain>=0xdf && entry.plain<=0xff)))shifted=!shifted;
+    const uint32_t character=physical ? (shifted ? entry.shifted : entry.plain) : 0;
+    const uint8_t logical=physical ? (character ? 0 : entry.target) : usage;
+    if (down && logical == 0x39) caps_lock = !caps_lock;
+    if (down && logical == 0x2a && keyboard_config::cancel_composition()) return;
     if (active_modifiers.ctrl || active_modifiers.meta) keyboard_config::cancel_composition();
     platform::PlatformEvent event {};
     event.type = down ? platform::PlatformEvent::Type::KeyDown : platform::PlatformEvent::Type::KeyUp;
-    const auto action = keyboard_config::shortcut(usage, active_modifiers);
+    const auto action = keyboard_config::shortcut(character ? physical : logical, active_modifiers);
     event.shortcut = down && action != platform::KeyCode::Unknown;
-    const bool printable = (usage >= 4 && usage <= 0x27) || (usage >= 0x2c && usage <= 0x38);
+    const bool printable = character || (logical >= 4 && logical <= 0x27) || (logical >= 0x2c && logical <= 0x38);
     event.key = event.shortcut ? action :
-        (active_modifiers.ctrl && printable ? platform::KeyCode::Unknown : key_from_usage(usage));
-    if (down) active_keys[usage] = event.key;
+        (active_modifiers.ctrl && printable ? platform::KeyCode::Unknown : key_from_usage(logical));
+    if (down) { active_keys[usage] = event.key; active_usages[usage]=logical; }
     else { event.key = active_keys[usage]; active_keys[usage] = platform::KeyCode::Unknown; }
     event.modifiers = active_modifiers;
     if (event.key != platform::KeyCode::Unknown) {
         held[static_cast<size_t>(event.key)] = down;
     }
-    event.hid_usage = usage;
+    event.hid_usage = down ? logical : active_usages[usage];
+    if(!down)active_usages[usage]=0;
     push(event);
 
     const bool altgr = (previous[0] & 0x40) != 0;
     if (down && !event.shortcut && !active_modifiers.ctrl && (!active_modifiers.alt || altgr) && !active_modifiers.meta) {
-        const std::string value = keyboard_config::text(usage, active_modifiers.shift, altgr, caps_lock);
+        const std::string value = character ? keyboard_remap::utf8(character) : keyboard_config::text(logical, active_modifiers.shift, altgr, caps_lock);
         if (!value.empty()) {
             platform::PlatformEvent text {};
             text.type = platform::PlatformEvent::Type::TextInput;
-            text.hid_usage = usage;
+            text.hid_usage = logical;
             text.modifiers = active_modifiers;
             std::strncpy(text.text, value.c_str(), sizeof(text.text)-1);
             push(text);
@@ -160,7 +169,9 @@ void emit_key(uint8_t usage, bool down) {
     }
 }
 
-void decode(const Report& report) {
+void decode(const Report& incoming) {
+    Report report=incoming;
+    if(!report.disconnect && !keyboard_remap::editing)keyboard_remap::transform(incoming.keys,report.keys);
     if (report.disconnect) {
         const uint8_t empty[8] = {};
         Report release {};
@@ -190,6 +201,7 @@ void discard_pending() {
     std::memset(previous, 0, sizeof(previous));
     std::memset(held, 0, sizeof(held));
     std::fill(std::begin(active_keys), std::end(active_keys), platform::KeyCode::Unknown);
+    std::memset(active_usages,0,sizeof(active_usages));
     active_modifiers = {};
     keyboard_config::cancel_composition();
     lv_state = LV_INDEV_STATE_RELEASED;

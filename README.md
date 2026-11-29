@@ -15,6 +15,9 @@ firmware in your browser at [justtypeleaf.com/sim](https://justtypeleaf.com/sim)
 
 ## Hardware
 
+For the Waveshare 27686 with the EastRising ER-TFT050-9, use the dedicated
+[854×480 landscape / 8 MB build profile](ER_TFT0509_SETUP.md).
+
 - **SoC:** ESP32-S3 (the prototype board identified as 16 MB flash, 8 MB octal
   PSRAM — see [HOWTO.md](HOWTO.md))
 - **Display:** 800×480 RGB565 LCD, 16-bit parallel RGB interface, double
@@ -53,7 +56,8 @@ firmware in your browser at [justtypeleaf.com/sim](https://justtypeleaf.com/sim)
 - **Quick Open (Ctrl+O):** type to filter file and folder names (including
   nested folders); Up/Down selects, Enter opens, Esc or backtick closes.
   **Ctrl+N** creates and opens a blank document (`New File.txt`,
-  `New File 1.txt`, …).
+  `New File 1.txt`, …). When the sidebar is open, **Ctrl+N** opens the
+  new-folder dialog instead.
 - **Search (Ctrl+F):** in-document search with match navigation; search and
   selection keep their own highlighting.
 - **Spellcheck:** automatic English spellcheck with a built-in 49,660-word
@@ -93,7 +97,7 @@ Defaults — the twelve `Ctrl+…` actions can be rebound in Settings → Keyboa
 
 | Shortcut | Action |
 | --- | --- |
-| Ctrl+N | New document |
+| Ctrl+N | New document; new folder while the sidebar is open |
 | Ctrl+O | Quick Open (file picker) |
 | Ctrl+F | Find in document |
 | Ctrl+A | Select all |

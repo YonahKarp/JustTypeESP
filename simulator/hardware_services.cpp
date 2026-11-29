@@ -37,3 +37,17 @@ bool init() { return true; }
 bool requested() { return false; }
 void send_documents(const char*, bool) {}
 }
+
+#include "ble_keyboard.h"
+namespace bluetooth_settings {
+bool devices(std::vector<Address> &out) { out.clear(); return false; }
+bool forget(const Address &) { return false; }
+Removal removal() { return Removal::Idle; }
+}
+
+#include <emscripten.h>
+EM_JS(int, browser_zone_offset, (double timestamp, const char *zone), {
+  const f=new Intl.DateTimeFormat('en-GB',{timeZone:UTF8ToString(zone),year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+  const p=Object.fromEntries(f.formatToParts(new Date(timestamp*1000)).map(x=>[x.type,x.value]));
+  return Math.round((Date.UTC(+p.year,+p.month-1,+p.day,+p.hour,+p.minute,+p.second)/1000-Math.floor(timestamp))/60);
+});

@@ -1,11 +1,16 @@
 #include "settings.h"
+#include "oobe_logo.h"
 #include "editor_font_sizes.h"
 #include "backlight.h"
+#include "leaf_clock.h"
+#include "ble_keyboard.h"
+#include "file_manager.h"
 #include "backup/backup.h"
 #include "content.h"
 #include "editor.h"
 #include "international_font.h"
 #include "keyboard_config.h"
+#include "keyboard_remap_ui.h"
 #include "sidebar.h"
 #include "sidebar_dialog.h"
 #include "src/libs/qrcode/lv_qrcode.h"
@@ -15,11 +20,20 @@
 #include <algorithm>
 #include <cstdio>
 #include <dirent.h>
+#include <fstream>
 #include <sys/stat.h>
 
 namespace {
 lv_obj_t *overlay = nullptr;
 lv_obj_t *panel = nullptr;
+lv_obj_t *tab_rail = nullptr;
+lv_obj_t *oobe_panel=nullptr,*oobe_title=nullptr,*oobe_detail=nullptr,*oobe_buttons[3]{},*oobe_labels[3]{},*oobe_descriptions[3]{},*oobe_icons[3]{},*oobe_image=nullptr;
+int oobe_stage=0,oobe_choice=0,oobe_edition=0;
+uint32_t oobe_wait_start=0;
+void oobe_show(int stage);
+void oobe_tick();
+void oobe_event(const platform::PlatformEvent &e);
+void close();
 lv_obj_t *title_label = nullptr;
 lv_obj_t *hint_label = nullptr;
 TypingIndicator content_loader;
@@ -33,8 +47,11 @@ unsigned seen_content_result = 0;
 bool link_requested = false;
 unsigned link_start_generation = 0;
 lv_obj_t *rows[7] = {};
-lv_obj_t *tabs[4] = {};
-lv_obj_t *tab_labels[4] = {};
+lv_obj_t *tabs[5] = {};
+lv_obj_t *tab_labels[5] = {};
+lv_obj_t *advanced_switch = nullptr;
+lv_obj_t *cloud_parts[4] = {};
+bool advanced = false;
 lv_timer_t *refresh_timer = nullptr;
 lv_obj_t *wifi_form = nullptr;
 lv_obj_t *wifi_hint = nullptr;
@@ -216,7 +233,7 @@ void open_wifi() {
   wifi_selection = 0;
   wifi_list_open=false; wifi_show_password=false; wifi_scan_seen=false;
   wifi_form = lv_obj_create(overlay);
-  lv_obj_set_size(wifi_form, 590, 410);
+  lv_obj_set_size(wifi_form, 680, 410);
   lv_obj_center(wifi_form);
   lv_obj_remove_flag(wifi_form, LV_OBJ_FLAG_SCROLLABLE);
   const auto &theme = get_theme(editor_ptr->dark_theme);
@@ -406,6 +423,214 @@ void wifi_event(const platform::PlatformEvent &e) {
 }
 int tab = 0;
 int action = 0;
+int keyboard_rows(){return advanced ? 5 : 4;}
+int row_count(){return tab == 4 ? 5 : tab == 2 ? 4 : tab == 3 ? 7 : tab == 1 ? keyboard_rows() : 6;}
+void load_advanced(){
+  recover_saved_file("/spiffs/user_files/.advanced");
+  std::ifstream in("/spiffs/user_files/.advanced");int value=0;
+  advanced=bool(in >> value) && value==1;
+}
+bool save_advanced(bool value){
+  std::ofstream out("/spiffs/user_files/.advanced.tmp");out << (value?1:0) << '\n';out.close();
+  if(!out || !replace_saved_file("/spiffs/user_files/.advanced.tmp","/spiffs/user_files/.advanced"))return false;
+  advanced=value;return true;
+}
+lv_obj_t *time_panel=nullptr,*time_values[3]{},*time_hint=nullptr,*time_zone=nullptr;
+int time_part=0,time_hour=12,time_minute=0,time_digits=0,time_zone_choice=0;
+bool time_pm=false,time_locked=false,time_edited=false;
+void close_time(){if(time_panel)lv_obj_delete(time_panel);time_panel=nullptr;for(auto &value:time_values)value=nullptr;time_hint=time_zone=nullptr;}
+void draw_time(){
+  if(!time_panel)return;
+  const auto &t=get_theme(editor_ptr->dark_theme);
+  lv_label_set_text_fmt(time_values[0],"%02d",time_hour);lv_label_set_text_fmt(time_values[1],"%02d",time_minute);lv_label_set_text(time_values[2],time_pm?"PM":"AM");
+  for(int i=0;i<3;++i){lv_obj_set_style_bg_color(time_values[i],i==time_part && !time_locked?t.sidebar_selected:t.sidebar_btn_normal,0);
+    lv_obj_set_style_text_color(time_values[i],time_locked?t.text_dim:t.sidebar_btn_text,0);}
+  lv_obj_set_style_border_color(time_zone,time_part==3?t.sidebar_selected:t.sidebar_btn_hover,0);
+  lv_obj_set_style_border_width(time_zone,time_part==3?2:1,0);
+  if(!lv_dropdown_is_open(time_zone))lv_dropdown_set_selected(time_zone,time_zone_choice);
+  lv_label_set_text(time_hint,time_locked?"Time synced via Wi-Fi. Set the time zone below.\nEnter: save   Esc: cancel":"Left/Right: select   Up/Down: change   Digits: enter\nEnter: save   Esc: cancel");
+}
+void save_time(){
+  if(!time_locked && (time_hour<1 || time_hour>12)){lv_label_set_text(time_hint,"Enter an hour from 1 to 12.");return;}
+  if(!leaf_clock::set_zone(time_zone_choice)){lv_label_set_text(time_hint,"Could not save time zone.");return;}
+  const int hour=(time_hour%12)+(time_pm?12:0);
+  if(time_locked || (!time_edited && leaf_clock::available()) || leaf_clock::set(hour,time_minute)){close_time();refresh();}
+  else if(leaf_clock::synced()){time_locked=true;time_part=3;draw_time();}
+  else lv_label_set_text(time_hint,"Could not set time.");
+}
+void open_time(){
+  if(time_panel)return;
+  std::tm now{};leaf_clock::local(now);time_pm=now.tm_hour>=12;time_hour=now.tm_hour%12;if(!time_hour)time_hour=12;
+  time_minute=now.tm_min;time_locked=leaf_clock::synced();time_edited=false;time_part=time_locked?3:0;time_digits=0;time_zone_choice=leaf_clock::zone_index;
+  const auto &t=get_theme(editor_ptr->dark_theme);time_panel=lv_obj_create(overlay);lv_obj_set_size(time_panel,680,410);lv_obj_center(time_panel);
+  lv_obj_clear_flag(time_panel,LV_OBJ_FLAG_SCROLLABLE);lv_obj_set_style_bg_color(time_panel,t.sidebar_bg,0);lv_obj_set_style_border_color(time_panel,t.sidebar_btn_hover,0);
+  auto *title=lv_label_create(time_panel);lv_label_set_text(title,"Time and time zone");lv_obj_set_style_text_font(title,get_ui_font(20),0);lv_obj_set_style_text_color(title,t.sidebar_btn_text,0);lv_obj_align(title,LV_ALIGN_TOP_LEFT,0,0);
+  for(int i=0;i<3;++i){time_values[i]=lv_label_create(time_panel);lv_obj_set_size(time_values[i],72,48);lv_obj_set_pos(time_values[i],180+i*88,79);
+    lv_obj_set_style_text_font(time_values[i],get_ui_font(24),0);lv_obj_set_style_text_align(time_values[i],LV_TEXT_ALIGN_CENTER,0);
+    lv_obj_set_style_pad_top(time_values[i],8,0);lv_obj_set_style_bg_opa(time_values[i],LV_OPA_COVER,0);lv_obj_set_style_radius(time_values[i],4,0);
+    lv_obj_add_flag(time_values[i],LV_OBJ_FLAG_CLICKABLE);lv_obj_add_event_cb(time_values[i],[](lv_event_t *e){if(time_locked)return;time_part=int(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));time_digits=0;draw_time();},LV_EVENT_CLICKED,reinterpret_cast<void *>(intptr_t(i)));}
+  auto *colon=lv_label_create(time_panel);lv_label_set_text(colon,":");lv_obj_set_style_text_font(colon,get_ui_font(24),0);lv_obj_set_style_text_color(colon,t.sidebar_btn_text,0);lv_obj_set_pos(colon,255,84);
+  auto *zone_label=lv_label_create(time_panel);lv_label_set_text(zone_label,"Time zone");lv_obj_set_style_text_font(zone_label,get_ui_font(16),0);lv_obj_set_style_text_color(zone_label,t.sidebar_btn_text,0);lv_obj_set_pos(zone_label,90,155);
+  time_zone=lv_dropdown_create(time_panel);std::string options;for(const auto &zone:leaf_clock::zones){if(!options.empty())options+='\n';options+=zone.name;}
+  lv_dropdown_set_options(time_zone,options.c_str());lv_obj_set_size(time_zone,265,38);lv_obj_set_pos(time_zone,235,145);lv_obj_set_style_text_font(time_zone,get_ui_font(16),0);
+  lv_obj_set_style_bg_color(time_zone,t.search_input_bg,0);lv_obj_set_style_text_color(time_zone,t.sidebar_btn_text,0);
+  auto *list=lv_dropdown_get_list(time_zone);lv_obj_set_style_bg_color(list,t.search_input_bg,0);lv_obj_set_style_text_color(list,t.sidebar_btn_text,0);lv_obj_set_style_text_font(list,get_ui_font(16),0);lv_obj_set_style_max_height(list,200,0);
+  lv_obj_add_event_cb(time_zone,[](lv_event_t *e){auto *dropdown=static_cast<lv_obj_t *>(lv_event_get_target(e));time_part=3;time_zone_choice=lv_dropdown_get_selected(dropdown);draw_time();},LV_EVENT_VALUE_CHANGED,nullptr);
+  auto *save=lv_btn_create(time_panel);lv_obj_set_size(save,100,34);lv_obj_align(save,LV_ALIGN_BOTTOM_RIGHT,0,-38);lv_obj_set_style_bg_color(save,t.sidebar_selected,0);auto *label=lv_label_create(save);lv_label_set_text(label,"Save");lv_obj_center(label);
+  lv_obj_add_event_cb(save,[](lv_event_t *){save_time();},LV_EVENT_CLICKED,nullptr);
+  time_hint=lv_label_create(time_panel);lv_obj_set_width(time_hint,440);lv_label_set_long_mode(time_hint,LV_LABEL_LONG_WRAP);lv_obj_set_style_text_font(time_hint,get_ui_font(14),0);lv_obj_set_style_text_color(time_hint,t.text_dim,0);lv_obj_align(time_hint,LV_ALIGN_BOTTOM_LEFT,0,0);draw_time();
+}
+void time_event(const platform::PlatformEvent &e){
+  using K=platform::KeyCode;using T=platform::PlatformEvent::Type;
+  if(!time_locked && leaf_clock::synced()){time_locked=true;time_part=3;time_digits=0;draw_time();}
+  if(e.type==T::TextInput && !time_locked && time_part<2 && e.text[0]>='0' && e.text[0]<='9' && !e.text[1]){
+    int &value=time_part?time_minute:time_hour;const int max=time_part?59:12;
+    const int digit=e.text[0]-'0';value=time_digits?value*10+digit:digit;time_edited=true;
+    if(value>max)value=digit;
+    time_digits=(time_digits+1)%2;draw_time();return;
+  }
+  if(e.type!=T::KeyDown)return;
+  if(e.key==K::Escape || e.key==K::Grave){if(lv_dropdown_is_open(time_zone)){lv_dropdown_close(time_zone);return;}close_time();return;}
+  if(e.key==K::Left || e.key==K::Right || e.key==K::Tab){
+    if(time_locked)time_part=3;else time_part=(time_part+(e.key==K::Left?3:1))%4;time_digits=0;
+  }else if(e.key==K::Up || e.key==K::Down){const int delta=e.key==K::Up?1:-1;
+    if(time_part==3)time_zone_choice=(time_zone_choice-delta+leaf_clock::zone_count)%leaf_clock::zone_count;
+    else if(time_part==2){time_pm=!time_pm;time_edited=true;}
+    else if(time_part==1){time_minute=(time_minute+delta+60)%60;time_edited=true;}
+    else {time_hour=(time_hour-1+delta+12)%12+1;time_edited=true;}
+    time_digits=0;
+  }else if(e.key==K::Enter){if(lv_dropdown_is_open(time_zone)){lv_dropdown_close(time_zone);draw_time();}else save_time();return;}
+  if(lv_dropdown_is_open(time_zone))lv_dropdown_set_selected(time_zone,time_zone_choice);
+  draw_time();
+}
+bool oobe_complete(){
+  if(!settings_set_writing_experience(oobe_edition==2?WritingExperience::Writer:oobe_edition==1?WritingExperience::Beginner:WritingExperience::Basic)){lv_label_set_text(oobe_detail,"Could not save setup. Press Enter to retry.");return false;}
+  oobe_panel=nullptr;close();return true;
+}
+void oobe_show(int stage){
+  oobe_stage=stage;oobe_choice=0;
+  if(stage==3){open_wifi();return;}
+  if(stage==4){oobe_wait_start=lv_tick_get();}
+  if(stage==5){open_time();return;}
+  const auto &t=get_theme(editor_ptr->dark_theme);
+  if(stage==0){lv_label_set_text(oobe_title,"Welcome to JustType Leaf");lv_label_set_text(oobe_detail,"No Apps - Just writing\nNo distractions - Just focus\n\nNo excuses\nJustType");lv_obj_remove_flag(oobe_image,LV_OBJ_FLAG_HIDDEN);}
+  else {lv_obj_add_flag(oobe_image,LV_OBJ_FLAG_HIDDEN);
+    if(stage==1){lv_label_set_text(oobe_title,"Choose your experience");lv_label_set_text(oobe_detail,"");}
+    else if(stage==2){lv_label_set_text(oobe_title,"Connect to Wi-Fi");lv_label_set_text(oobe_detail,"Connect now to set the clock automatically, or skip.");}
+    else {lv_label_set_text(oobe_title,"Setting the clock");lv_label_set_text(oobe_detail,"Waiting for network time...");}}
+  lv_obj_align(oobe_detail,LV_ALIGN_CENTER,0,stage==2?-103:52);
+  if(stage==1){
+    const char *choices[]={"Beginner","Basic","Writer"};
+    const char *descriptions[]={"Best for children, simplified menus and parental controls*","A standard general purpose, text editor.","A full suite of tools built for serious writers*"};
+    for(int i=0;i<3;++i){lv_obj_set_size(oobe_buttons[i],600,86);lv_obj_align(oobe_buttons[i],LV_ALIGN_CENTER,0,-67+i*114);
+      lv_obj_set_width(oobe_labels[i],470);lv_obj_set_style_text_font(oobe_labels[i],get_ui_font(20),0);
+      lv_obj_set_style_text_align(oobe_labels[i],LV_TEXT_ALIGN_LEFT,0);lv_label_set_text(oobe_labels[i],choices[i]);lv_obj_align(oobe_labels[i],LV_ALIGN_TOP_MID,32,10);
+      lv_obj_set_width(oobe_descriptions[i],470);lv_label_set_long_mode(oobe_descriptions[i],LV_LABEL_LONG_WRAP);lv_obj_set_style_text_font(oobe_descriptions[i],get_ui_font(16),0);
+      lv_obj_set_style_text_align(oobe_descriptions[i],LV_TEXT_ALIGN_LEFT,0);lv_label_set_text(oobe_descriptions[i],descriptions[i]);lv_obj_align(oobe_descriptions[i],LV_ALIGN_TOP_MID,32,35);lv_obj_remove_flag(oobe_descriptions[i],LV_OBJ_FLAG_HIDDEN);lv_obj_remove_flag(oobe_icons[i],LV_OBJ_FLAG_HIDDEN);lv_obj_remove_flag(oobe_buttons[i],LV_OBJ_FLAG_HIDDEN);}
+  }else{
+    lv_label_set_text(oobe_labels[0],stage==0?"Continue":stage==2?"Connect":"Continue");lv_label_set_text(oobe_labels[1],"Skip");
+    for(int i=0;i<2;++i){lv_obj_set_size(oobe_buttons[i],170,42);
+      if(stage==0)lv_obj_align(oobe_buttons[i],LV_ALIGN_BOTTOM_RIGHT,0,-22);else lv_obj_align(oobe_buttons[i],LV_ALIGN_BOTTOM_MID,i?95:-95,-22);
+      lv_obj_set_width(oobe_labels[i],LV_SIZE_CONTENT);lv_obj_set_style_text_font(oobe_labels[i],get_ui_font(16),0);lv_obj_set_style_text_align(oobe_labels[i],LV_TEXT_ALIGN_CENTER,0);lv_obj_center(oobe_labels[i]);lv_obj_add_flag(oobe_descriptions[i],LV_OBJ_FLAG_HIDDEN);lv_obj_add_flag(oobe_icons[i],LV_OBJ_FLAG_HIDDEN);}
+    if(stage==2)lv_obj_remove_flag(oobe_buttons[1],LV_OBJ_FLAG_HIDDEN);else lv_obj_add_flag(oobe_buttons[1],LV_OBJ_FLAG_HIDDEN);
+    if(stage==4)lv_obj_add_flag(oobe_buttons[0],LV_OBJ_FLAG_HIDDEN);else lv_obj_remove_flag(oobe_buttons[0],LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(oobe_buttons[2],LV_OBJ_FLAG_HIDDEN);
+  }
+  for(int i=0;i<3;++i)lv_obj_set_style_bg_color(oobe_buttons[i],i==oobe_choice?t.sidebar_selected:t.sidebar_btn_normal,0);
+}
+void oobe_event(const platform::PlatformEvent &e){
+  using K=platform::KeyCode;using T=platform::PlatformEvent::Type;
+  if(oobe_stage==3){wifi_event(e);if(!wifi_form)oobe_show(2);return;}
+  if(oobe_stage==5){time_event(e);if(!time_panel && e.type==T::KeyDown && e.key!=K::Enter)oobe_show(2);return;}
+  if(e.type!=T::KeyDown || oobe_stage==4)return;
+  if(e.key==K::Left || e.key==K::Right || e.key==K::Up || e.key==K::Down){if(oobe_stage==1){const int delta=(e.key==K::Down || e.key==K::Right)?1:-1;oobe_choice=(oobe_choice+delta+3)%3;}else if(oobe_stage==2)oobe_choice=1-oobe_choice;}
+  else if(e.key==K::Enter){
+    if(oobe_stage==0)oobe_show(1);
+    else if(oobe_stage==1){oobe_edition=oobe_choice==0?1:oobe_choice==1?0:2;oobe_show(2);}
+    else if(oobe_stage==2){if(oobe_choice==0)oobe_show(3);else if(leaf_clock::synced())oobe_complete();else oobe_show(5);}
+  }
+  if(oobe_panel && oobe_stage<3){const auto &t=get_theme(editor_ptr->dark_theme);for(int i=0;i<3;++i)lv_obj_set_style_bg_color(oobe_buttons[i],i==oobe_choice?t.sidebar_selected:t.sidebar_btn_normal,0);}
+}
+void oobe_tick(){
+  if(!oobe_panel)return;
+  if(oobe_stage==3){const bool success=wifi_success;refresh_wifi();if(!wifi_form){if(success)oobe_show(4);else oobe_show(2);}}
+  else if(oobe_stage==4){if(leaf_clock::synced())oobe_complete();else if(lv_tick_elaps(oobe_wait_start)>30000)oobe_show(5);}
+  else if(oobe_stage==5){if(!time_panel){if(leaf_clock::available())oobe_complete();else oobe_show(5);}else if(!time_locked && leaf_clock::synced()){time_locked=true;time_part=3;draw_time();}}
+}
+lv_obj_t *bluetooth_panel=nullptr,*bluetooth_list=nullptr,*bluetooth_hint=nullptr,*bluetooth_confirm=nullptr;
+lv_obj_t *bluetooth_yes=nullptr,*bluetooth_no=nullptr;
+std::vector<bluetooth_settings::Address> bluetooth_devices;
+int bluetooth_selection=0,bluetooth_confirm_selection=1;
+bool bluetooth_available=false, bluetooth_waiting=false;
+std::string bluetooth_message;
+void bluetooth_event(const platform::PlatformEvent &e);
+void draw_bluetooth(){
+  if(!bluetooth_panel)return;
+  lv_obj_clean(bluetooth_list);
+  const auto &t=get_theme(editor_ptr->dark_theme);
+  if(bluetooth_waiting){
+    const auto status=bluetooth_settings::removal();
+    if(status==bluetooth_settings::Removal::Success){bluetooth_waiting=false;bluetooth_message="Device forgotten.";bluetooth_available=bluetooth_settings::devices(bluetooth_devices);}
+    else if(status==bluetooth_settings::Removal::Failed){bluetooth_waiting=false;bluetooth_message="Could not forget device.";}
+  }
+  if(!bluetooth_available)lv_label_set_text(bluetooth_hint,"Bluetooth is unavailable in this environment.");
+  else if(bluetooth_waiting)lv_label_set_text(bluetooth_hint,"Forgetting device...");
+  else if(bluetooth_devices.empty())lv_label_set_text(bluetooth_hint,"No paired devices. Esc: back");
+  else lv_label_set_text(bluetooth_hint,bluetooth_message.empty()?"Up/Down: select   Enter: forget   Esc: back":bluetooth_message.c_str());
+  bluetooth_selection=std::max(0,std::min(bluetooth_selection,int(bluetooth_devices.size())-1));
+  for(size_t i=0;i<bluetooth_devices.size();++i){
+    const auto &a=bluetooth_devices[i];auto *row=lv_obj_create(bluetooth_list);
+    lv_obj_remove_style_all(row);lv_obj_set_size(row,510,36);lv_obj_set_pos(row,0,int(i)*40);
+    lv_obj_set_style_bg_opa(row,LV_OPA_COVER,0);lv_obj_set_style_radius(row,4,0);
+    lv_obj_set_style_bg_color(row,int(i)==bluetooth_selection?t.sidebar_selected:t.sidebar_btn_normal,0);
+    lv_obj_add_flag(row,LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(row,[](lv_event_t *event){
+      bluetooth_selection=int(reinterpret_cast<intptr_t>(lv_event_get_user_data(event)));
+      platform::PlatformEvent key{};key.type=platform::PlatformEvent::Type::KeyDown;key.key=platform::KeyCode::Enter;bluetooth_event(key);
+    },LV_EVENT_CLICKED,reinterpret_cast<void *>(intptr_t(i)));
+    auto *label=lv_label_create(row);lv_obj_set_style_text_font(label,get_ui_font(16),0);lv_obj_set_style_text_color(label,t.sidebar_btn_text,0);
+    lv_label_set_text_fmt(label,"%02X:%02X:%02X:%02X:%02X:%02X",a[0],a[1],a[2],a[3],a[4],a[5]);lv_obj_align(label,LV_ALIGN_LEFT_MID,12,0);
+    if(int(i)==bluetooth_selection)lv_obj_scroll_to_view(row,LV_ANIM_OFF);
+  }
+}
+void close_bluetooth(){if(bluetooth_panel)lv_obj_delete(bluetooth_panel);bluetooth_panel=bluetooth_list=bluetooth_hint=nullptr;bluetooth_confirm=bluetooth_yes=bluetooth_no=nullptr;}
+void open_bluetooth(){
+  if(bluetooth_panel)return;
+  bluetooth_selection=0;bluetooth_waiting=bluetooth_settings::removal()==bluetooth_settings::Removal::Pending;bluetooth_message.clear();bluetooth_available=bluetooth_settings::devices(bluetooth_devices);
+  const auto &t=get_theme(editor_ptr->dark_theme);bluetooth_panel=lv_obj_create(overlay);lv_obj_set_size(bluetooth_panel,680,410);lv_obj_center(bluetooth_panel);
+  lv_obj_clear_flag(bluetooth_panel,LV_OBJ_FLAG_SCROLLABLE);lv_obj_set_style_bg_color(bluetooth_panel,t.sidebar_bg,0);lv_obj_set_style_border_color(bluetooth_panel,t.sidebar_btn_hover,0);
+  auto *title=lv_label_create(bluetooth_panel);lv_label_set_text(title,"Bluetooth devices");lv_obj_set_style_text_font(title,get_ui_font(20),0);lv_obj_set_style_text_color(title,t.sidebar_btn_text,0);lv_obj_align(title,LV_ALIGN_TOP_LEFT,0,0);
+  bluetooth_list=lv_obj_create(bluetooth_panel);lv_obj_remove_style_all(bluetooth_list);lv_obj_set_size(bluetooth_list,530,260);lv_obj_align(bluetooth_list,LV_ALIGN_TOP_LEFT,0,40);lv_obj_set_scroll_dir(bluetooth_list,LV_DIR_VER);
+  bluetooth_hint=lv_label_create(bluetooth_panel);lv_obj_set_style_text_font(bluetooth_hint,get_ui_font(14),0);lv_obj_set_style_text_color(bluetooth_hint,t.text_dim,0);lv_obj_align(bluetooth_hint,LV_ALIGN_BOTTOM_LEFT,0,0);
+  draw_bluetooth();
+}
+void bluetooth_event(const platform::PlatformEvent &e){
+  using K=platform::KeyCode;if(e.type!=platform::PlatformEvent::Type::KeyDown)return;
+  if(bluetooth_confirm){
+    if(e.key==K::Left || e.key==K::Right){bluetooth_confirm_selection=e.key==K::Left?0:1;update_confirmation_selection(bluetooth_yes,bluetooth_no,bluetooth_confirm_selection);}
+    else if(e.key==K::Escape || e.key==K::Grave){lv_obj_delete(bluetooth_confirm);bluetooth_confirm=nullptr;}
+    else if(e.key==K::Enter){
+      lv_obj_delete(bluetooth_confirm);bluetooth_confirm=nullptr;
+      if(bluetooth_confirm_selection==0 && bluetooth_selection<int(bluetooth_devices.size())){
+        bluetooth_waiting=bluetooth_settings::forget(bluetooth_devices[bluetooth_selection]);
+        bluetooth_message=bluetooth_waiting?"":"Could not forget device.";
+      }draw_bluetooth();
+    }return;
+  }
+  if(e.key==K::Escape || e.key==K::Grave){close_bluetooth();return;}
+  if(bluetooth_waiting)return;
+  if(e.key==K::Up || e.key==K::Down){bluetooth_selection+=e.key==K::Down?1:-1;bluetooth_message.clear();draw_bluetooth();}
+  else if(e.key==K::Enter && !bluetooth_devices.empty()){
+    const auto &t=get_theme(editor_ptr->dark_theme);lv_obj_t *label=nullptr;bluetooth_confirm_selection=1;
+    bluetooth_confirm=create_confirmation_dialog(overlay,t,390,120,"Forget this Bluetooth device?","Forget",t.sidebar_delete,&label,&bluetooth_yes,&bluetooth_no);
+    update_confirmation_selection(bluetooth_yes,bluetooth_no,bluetooth_confirm_selection);
+    for(int i=0;i<2;++i)lv_obj_add_event_cb(i==0?bluetooth_yes:bluetooth_no,[](lv_event_t *event){
+      bluetooth_confirm_selection=int(reinterpret_cast<intptr_t>(lv_event_get_user_data(event)));
+      platform::PlatformEvent key{};key.type=platform::PlatformEvent::Type::KeyDown;key.key=platform::KeyCode::Enter;bluetooth_event(key);
+    },LV_EVENT_CLICKED,reinterpret_cast<void *>(intptr_t(i)));
+  }
+}
+
 lv_obj_t *binding_panel = nullptr,
          *binding_rows[keyboard_config::action_count] = {};
 lv_obj_t *binding_labels[keyboard_config::action_count] = {},
@@ -1002,6 +1227,12 @@ void refresh() {
     lv_obj_remove_flag(layout_dropdown, LV_OBJ_FLAG_HIDDEN);
   else
     lv_obj_add_flag(layout_dropdown, LV_OBJ_FLAG_HIDDEN);
+  if(tab==4)lv_obj_remove_flag(advanced_switch,LV_OBJ_FLAG_HIDDEN);else lv_obj_add_flag(advanced_switch,LV_OBJ_FLAG_HIDDEN);
+  if(advanced)lv_obj_add_state(advanced_switch,LV_STATE_CHECKED);else lv_obj_remove_state(advanced_switch,LV_STATE_CHECKED);
+  lv_obj_set_style_bg_color(advanced_switch,t.sidebar_btn_hover,LV_PART_MAIN);
+  lv_obj_set_style_bg_color(advanced_switch,t.sidebar_selected,static_cast<lv_style_selector_t>(LV_PART_INDICATOR)|static_cast<lv_style_selector_t>(LV_STATE_CHECKED));
+  lv_obj_set_style_outline_color(advanced_switch,t.cursor,LV_PART_MAIN);lv_obj_set_style_outline_opa(advanced_switch,LV_OPA_COVER,LV_PART_MAIN);
+  lv_obj_set_style_outline_width(advanced_switch,tab==4 && selection==3?2:0,LV_PART_MAIN);lv_obj_set_style_outline_pad(advanced_switch,2,LV_PART_MAIN);
   for (auto *obj : {automatic_switch, automatic_value}) {
     if (tab == 2)
       lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);
@@ -1024,7 +1255,7 @@ void refresh() {
                             LV_PART_INDICATOR);
   lv_obj_set_style_bg_color(brightness_slider, t.sidebar_btn_text,
                             LV_PART_KNOB);
-  const bool automatic_selected = tab == 2 && selection == 2;
+  const bool automatic_selected = tab == 2 && selection == 1;
   lv_obj_set_style_bg_color(automatic_switch, t.sidebar_btn_hover,
                             LV_PART_MAIN);
   lv_obj_set_style_bg_color(automatic_switch, t.sidebar_btn_hover,
@@ -1067,24 +1298,28 @@ void refresh() {
     lv_obj_set_style_max_height(list, 220, LV_PART_MAIN);
   }
   lv_obj_set_style_bg_color(panel, t.sidebar_bg, 0);
+  lv_obj_set_style_bg_color(tab_rail, t.sidebar_btn_normal, 0);
   lv_obj_set_style_text_color(title_label, t.sidebar_btn_text, 0);
   lv_obj_set_style_text_color(hint_label, t.text_dim, 0);
   lv_obj_set_style_border_color(panel, t.sidebar_btn_hover, 0);
-  for (int i = 0; i < 4; ++i) {
+  for (int i = 0; i < 5; ++i) {
+    static constexpr int order[]={0,1,4,2,3};
     lv_obj_set_style_bg_color(
-        tabs[i], i == tab ? t.sidebar_selected : t.sidebar_btn_normal, 0);
+        tabs[i], order[i] == tab ? t.sidebar_selected : t.sidebar_btn_normal, 0);
     lv_obj_set_style_text_color(tab_labels[i], t.sidebar_btn_text, 0);
   }
+  for(auto *piece:cloud_parts)lv_obj_set_style_bg_color(piece,t.sidebar_btn_text,0);
+  lv_label_set_text(title_label, tab==0?"Editor":tab==1?"Keyboard":tab==4?"Config":tab==2?"Backup":"Content");
   for (int i = 0; i < 7; ++i) {
-    lv_obj_align(rows[i], LV_ALIGN_TOP_MID, 0, 48 + i * (tab == 3 ? 36 : 39));
-    if (tab == 3 || i >= (tab == 2 ? 5 : tab == 1 ? 4 : 6))
+    lv_obj_align(rows[i], LV_ALIGN_TOP_MID, 38, 48 + i * (tab == 3 ? 36 : 39));
+    if (tab == 3 || i >= row_count())
       lv_obj_add_flag(rows[i], LV_OBJ_FLAG_HIDDEN);
     else
       lv_obj_remove_flag(rows[i], LV_OBJ_FLAG_HIDDEN);
   }
   for (int i = 0; i < 7; ++i) {
     const bool control_row = (tab == 0 && (i == 0 || i == 1)) ||
-                             (tab == 1 && i == 0) || (tab == 2 && i == 2) ||
+                             (tab == 1 && i == 0) || (tab == 2 && i == 1) || (tab == 4 && i == 3) ||
                              (tab == 0 && (i == 2 || i == 4)) ||
                              (tab == 3 && i == 0);
     lv_obj_set_style_bg_color(rows[i],
@@ -1098,7 +1333,7 @@ void refresh() {
                                        : "Tab: switch tab   Enter: open   "
                                          "Arrows: navigate   Esc / `: close");
   lv_obj_set_height(hint_label, tab == 3 ? 24 : LV_SIZE_CONTENT);
-  lv_obj_align(hint_label, LV_ALIGN_BOTTOM_MID, 0, 0);
+  lv_obj_align(hint_label, LV_ALIGN_BOTTOM_MID, 38, 0);
   lv_label_set_long_mode(hint_label,
                          tab == 3 ? LV_LABEL_LONG_DOT : LV_LABEL_LONG_WRAP);
   if (tab == 3) {
@@ -1115,6 +1350,15 @@ void refresh() {
     return;
   }
   if(tab!=2 && !wifi_form) hide_result_dialog();
+  if(tab==4){
+    const auto state=backup::status();
+    lv_label_set_text_fmt(labels[0],"Wi-Fi: %s",state.ssid.empty()?"Configure network":state.ssid.c_str());
+    lv_label_set_text(labels[1],"Bluetooth devices");
+    lv_label_set_text(labels[2],leaf_clock::synced()?"Time and time zone (Wi-Fi synced)":"Set time and time zone");
+    lv_label_set_text(labels[3],"Show advanced settings");
+    lv_label_set_text(labels[4],"Close");
+    return;
+  }
   if (tab == 2) {
     auto state = backup::status();
     if(link_requested) {
@@ -1130,25 +1374,22 @@ void refresh() {
       }
     } else if(dialog_result && lv_tick_elaps(dialog_result_start)>=(dialog_result_success ? 1200u : 3000u)) hide_result_dialog();
     update_signin(state, t);
-    lv_label_set_text_fmt(labels[0], "Wi-Fi: %s",
-                          state.ssid.empty() ? "Configure network"
-                                             : state.ssid.c_str());
     lv_label_set_text_fmt(
-        labels[1],
+        labels[0],
         state.user_code.empty() ? "Google Drive: %s" : "Google code: %s",
         state.user_code.empty() ? (state.linked ? "Linked (Enter to relink)"
                                                 : "Link with your phone")
                                 : state.user_code.c_str());
-    lv_label_set_text(labels[2], "Automatic backup (every 30 min while idle)");
+    lv_label_set_text(labels[1], "Automatic backup (every 30 min while idle)");
     lv_label_set_text(automatic_value, state.automatic ? "On" : "Off");
     if (state.automatic)
       lv_obj_add_state(automatic_switch, LV_STATE_CHECKED);
     else
       lv_obj_remove_state(automatic_switch, LV_STATE_CHECKED);
     lv_label_set_text_fmt(
-        labels[3], "Back up now (%s)",
+        labels[2], "Back up now (%s)",
         keyboard_config::binding_name(keyboard_config::backup_action).c_str());
-    lv_label_set_text(labels[4], "Close");
+    lv_label_set_text(labels[3], "Close");
     const std::string status = state.user_code.empty()
                                    ? state.message
                                    : state.verification_url + "\nEnter " +
@@ -1160,8 +1401,9 @@ void refresh() {
   if (tab == 1) {
     lv_label_set_text(labels[0], "Layout");
     lv_label_set_text(labels[1], "Edit key bindings");
-    lv_label_set_text(labels[2], "Reset keyboard defaults");
-    lv_label_set_text(labels[3], "Close");
+    if(advanced)lv_label_set_text(labels[2], "Remap keyboard");
+    lv_label_set_text(labels[advanced?3:2], "Reset keyboard defaults");
+    lv_label_set_text(labels[advanced?4:3], "Close");
     return;
   }
   lv_label_set_text(labels[0], "Theme");
@@ -1176,6 +1418,9 @@ void close() {
     return;
   if (!overlay)
     return;
+  keyboard_remap_ui::close();
+  close_bluetooth();
+  close_time();
   if(theme_preview_active()) {
     clear_theme_preview();previewed_theme.clear();
     update_editor_theme(*editor_ptr,editor_ptr->dark_theme);
@@ -1193,6 +1438,7 @@ void close() {
   open_dropdown = binding_panel = nullptr;
   lv_obj_delete(overlay);
   overlay = panel = title_label = hint_label = nullptr;
+  tab_rail = nullptr;
   content_scrim = content_toast = nullptr;
   content_view = content_list = content_bar = content_legend = delete_popup =
       nullptr;
@@ -1210,18 +1456,23 @@ void change(int delta) {
     refresh();
     return;
   }
+  if (tab == 4) {
+    if(selection==0)open_wifi();
+    else if(selection==1)open_bluetooth();
+    else if(selection==2)open_time();
+    else if(selection==3 && !save_advanced(!advanced))notice="Could not save settings.";
+    refresh();return;
+  }
   if (tab == 2) {
-    if (selection == 0)
-      open_wifi();
-    else if (selection == 1) {
+    if (selection == 0) {
       link_requested=true;
       link_start_generation=backup::status().link_generation;
       show_loading_dialog("Connecting to Google Drive...",get_theme(editor_ptr->dark_theme));
       backup::request_link();
     }
-    else if (selection == 2)
+    else if (selection == 1)
       backup::set_automatic(!backup::status().automatic);
-    else if (selection == 3)
+    else if (selection == 2)
       backup::request_now();
     refresh();
     return;
@@ -1262,7 +1513,7 @@ void change(int delta) {
 } // namespace
 bool settings_active() { return overlay != nullptr; }
 void settings_refresh() { refresh(); }
-bool settings_capturing_binding() { return binding_panel && capturing; }
+bool settings_capturing_binding() { return (binding_panel && capturing) || keyboard_remap_ui::active(); }
 void settings_open(SidebarState &sidebar, EditorState &editor) {
   if (overlay)
     return;
@@ -1270,6 +1521,7 @@ void settings_open(SidebarState &sidebar, EditorState &editor) {
   editor_ptr = &editor;
   selection = 0;
   tab = 0;
+  load_advanced();
   capturing = false;
   notice = nullptr;
   dismissed_signin.clear();
@@ -1283,27 +1535,38 @@ void settings_open(SidebarState &sidebar, EditorState &editor) {
   lv_obj_set_style_bg_opa(overlay, LV_OPA_60, 0);
   lv_obj_add_flag(overlay, LV_OBJ_FLAG_CLICKABLE);
   panel = lv_obj_create(overlay);
-  lv_obj_set_size(panel, 590, 410);
+  lv_obj_set_size(panel, 680, 410);
   lv_obj_center(panel);
   lv_obj_clear_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_style_radius(panel, 10, 0);
   lv_obj_set_style_border_width(panel, 1, 0);
+  lv_obj_set_style_clip_corner(panel, true, 0);
+  tab_rail = lv_obj_create(panel);
+  lv_obj_remove_style_all(tab_rail);
+  lv_obj_set_size(tab_rail, 74, 410);
+  lv_obj_set_pos(tab_rail, -lv_obj_get_style_pad_left(panel, LV_PART_MAIN),
+                 -lv_obj_get_style_pad_top(panel, LV_PART_MAIN));
+  lv_obj_set_style_bg_opa(tab_rail, LV_OPA_COVER, 0);
+  lv_obj_clear_flag(tab_rail, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_t *title = title_label = lv_label_create(panel);
   lv_label_set_text(title, "Settings");
   lv_obj_set_style_text_font(title, get_ui_font(20), 0);
   lv_obj_set_style_text_color(title,
                               get_theme(editor.dark_theme).sidebar_btn_text, 0);
-  lv_obj_align(title, LV_ALIGN_TOP_LEFT, 8, 2);
-  for (int i = 0; i < 4; ++i) {
-    tabs[i] = lv_btn_create(panel);
-    lv_obj_set_size(tabs[i], 108, 32);
-    lv_obj_align(tabs[i], LV_ALIGN_TOP_RIGHT, -336 + i * 112, 0);
+  lv_obj_align(title, LV_ALIGN_TOP_LEFT, 78, 2);
+  for (int i = 0; i < 5; ++i) {
+    tabs[i] = lv_btn_create(tab_rail);
+    lv_obj_set_size(tabs[i], 74, 64);
+    lv_obj_align(tabs[i], LV_ALIGN_TOP_LEFT, 0, i * 64);
+    lv_obj_set_style_radius(tabs[i],0,0);lv_obj_set_style_shadow_width(tabs[i],0,0);
+    lv_obj_set_style_pad_all(tabs[i],0,0);
     lv_obj_add_event_cb(
         tabs[i],
         [](lv_event_t *e) {
           if (content::busy())
             return;
-          const int next_tab = int(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+          static constexpr int order[]={0,1,4,2,3};
+          const int next_tab = order[int(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)))];
           if(next_tab == 3 && tab != 3) {target_content_section=0;storage_focus=false;content_render_key.clear();}
           tab = next_tab;
           selection = 0;
@@ -1313,18 +1576,21 @@ void settings_open(SidebarState &sidebar, EditorState &editor) {
         },
         LV_EVENT_CLICKED, reinterpret_cast<void *>(static_cast<intptr_t>(i)));
     tab_labels[i] = lv_label_create(tabs[i]);
-    lv_label_set_text(tab_labels[i], i == 0   ? "Editor"
-                                     : i == 1 ? "Keyboard"
-                                     : i == 2 ? "Backup"
-                                              : "Content");
-    lv_obj_set_style_text_font(tab_labels[i], get_ui_font(16), 0);
+    const char *icons[]={">_",LV_SYMBOL_KEYBOARD,LV_SYMBOL_SETTINGS,"",LV_SYMBOL_DOWNLOAD};
+    lv_label_set_text(tab_labels[i],icons[i]);
+    lv_obj_set_style_text_font(tab_labels[i], get_ui_font(20), 0);
+    if(i==3){
+      static constexpr int x[]={-10,-3,4,-10}, y[]={0,-5,0,5}, w[]={12,16,12,26}, h[]={12,16,12,9};
+      for(int j=0;j<4;++j){cloud_parts[j]=lv_obj_create(tabs[i]);lv_obj_remove_style_all(cloud_parts[j]);lv_obj_set_size(cloud_parts[j],w[j],h[j]);
+        lv_obj_align(cloud_parts[j],LV_ALIGN_CENTER,x[j],y[j]);lv_obj_set_style_radius(cloud_parts[j],LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_opa(cloud_parts[j],LV_OPA_COVER,0);lv_obj_clear_flag(cloud_parts[j],LV_OBJ_FLAG_CLICKABLE);}
+    }
     lv_obj_center(tab_labels[i]);
   }
   for (int i = 0; i < 7; ++i) {
     rows[i] = lv_obj_create(panel);
     lv_obj_remove_style_all(rows[i]);
     lv_obj_set_size(rows[i], 540, 34);
-    lv_obj_align(rows[i], LV_ALIGN_TOP_MID, 0, 48 + i * 39);
+    lv_obj_align(rows[i], LV_ALIGN_TOP_MID, 38, 48 + i * 39);
     lv_obj_set_style_bg_opa(rows[i], LV_OPA_COVER, 0);
     lv_obj_set_style_radius(rows[i], 5, 0);
     lv_obj_add_flag(rows[i], LV_OBJ_FLAG_CLICKABLE);
@@ -1341,9 +1607,9 @@ void settings_open(SidebarState &sidebar, EditorState &editor) {
           }
           selection = row;
           notice = nullptr;
-          if (row == (tab == 2 ? 4 : tab == 3 ? 6 : tab == 1 ? 3 : 5))
+          if (row == row_count()-1)
             close();
-          else if (tab == 2 || tab == 3) {
+          else if (tab == 2 || tab == 3 || tab == 4) {
             if (tab == 3 && row == 0)
               open_choice(content_dropdown);
             else
@@ -1352,7 +1618,9 @@ void settings_open(SidebarState &sidebar, EditorState &editor) {
             open_choice(layout_dropdown);
           else if (tab == 1 && row == 1)
             open_bindings();
-          else if (tab == 1 && row == 2) {
+          else if (tab == 1 && advanced && row == 2)
+            keyboard_remap_ui::open(overlay,*editor_ptr);
+          else if (tab == 1 && row == (advanced?3:2)) {
             keyboard_config::reset();
             if (!keyboard_config::save())
               notice = "Could not save keyboard settings.";
@@ -1411,7 +1679,7 @@ void settings_open(SidebarState &sidebar, EditorState &editor) {
   content_view = lv_obj_create(panel);
   lv_obj_remove_style_all(content_view);
   lv_obj_set_size(content_view, 540, 302);
-  lv_obj_align(content_view, LV_ALIGN_TOP_MID, 0, 44);
+  lv_obj_align(content_view, LV_ALIGN_TOP_MID, 38, 44);
   lv_obj_clear_flag(content_view, LV_OBJ_FLAG_SCROLLABLE);
   content_legend = lv_label_create(content_view);
   lv_obj_set_style_text_font(content_legend, get_ui_font(14), 0);
@@ -1455,21 +1723,27 @@ void settings_open(SidebarState &sidebar, EditorState &editor) {
   brightness_value = lv_label_create(rows[3]);
   lv_obj_set_style_text_font(brightness_value, get_ui_font(14), 0);
   lv_obj_align(brightness_value, LV_ALIGN_RIGHT_MID, -8, 0);
-  automatic_switch = lv_switch_create(rows[2]);
+  automatic_switch = lv_switch_create(rows[1]);
   lv_obj_set_size(automatic_switch, 48, 24);
   lv_obj_align(automatic_switch, LV_ALIGN_RIGHT_MID, -8, 0);
   lv_obj_add_event_cb(
       automatic_switch,
       [](lv_event_t *event) {
-        selection = 2;
+        selection = 1;
         auto *toggle = static_cast<lv_obj_t *>(lv_event_get_target(event));
         backup::set_automatic(lv_obj_has_state(toggle, LV_STATE_CHECKED));
         refresh();
       },
       LV_EVENT_VALUE_CHANGED, nullptr);
-  automatic_value = lv_label_create(rows[2]);
+  automatic_value = lv_label_create(rows[1]);
   lv_obj_set_style_text_font(automatic_value, get_ui_font(14), 0);
   lv_obj_align(automatic_value, LV_ALIGN_RIGHT_MID, -67, 0);
+  advanced_switch=lv_switch_create(rows[3]);lv_obj_set_size(advanced_switch,48,24);lv_obj_align(advanced_switch,LV_ALIGN_RIGHT_MID,-8,0);
+  lv_obj_add_event_cb(advanced_switch,[](lv_event_t *e){
+    selection=3;auto *control=static_cast<lv_obj_t *>(lv_event_get_target(e));
+    if(!save_advanced(lv_obj_has_state(control,LV_STATE_CHECKED)))notice="Could not save settings.";
+    refresh();
+  },LV_EVENT_VALUE_CHANGED,nullptr);
   lv_obj_t *hint = hint_label = lv_label_create(panel);
   lv_label_set_text(hint,
                     "Up/Down select   Left/Right change   Cmd / Esc / ~ close");
@@ -1530,8 +1804,11 @@ void settings_open(SidebarState &sidebar, EditorState &editor) {
   refresh_timer = lv_timer_create(
       [](lv_timer_t *) {
         if (overlay) {
+          if(oobe_panel){oobe_tick();return;}
           if (wifi_form)
             refresh_wifi();
+          else if(bluetooth_panel){if(bluetooth_waiting)draw_bluetooth();}
+          else if(time_panel){if(!time_locked && leaf_clock::synced()){time_locked=true;time_part=3;draw_time();}}
           else
             refresh();
         }
@@ -1543,6 +1820,8 @@ void settings_handle_event(const platform::PlatformEvent &e, SidebarState &,
                            EditorState &) {
   if (!overlay)
     return;
+  if(oobe_panel){if(!dialog_result)oobe_event(e);return;}
+  if (keyboard_remap_ui::active()) { keyboard_remap_ui::handle(e); return; }
   if (content::busy()) {
     if (e.type == platform::PlatformEvent::Type::KeyDown && !e.repeat &&
         (e.key == platform::KeyCode::Escape ||
@@ -1588,10 +1867,13 @@ void settings_handle_event(const platform::PlatformEvent &e, SidebarState &,
     close();
     return;
   }
+  if(e.type==platform::PlatformEvent::Type::KeyDown && e.shortcut && e.key==platform::KeyCode::RerunSetup && !binding_panel && !wifi_form && !time_panel && !bluetooth_panel){settings_rerun_oobe(*sidebar_ptr,*editor_ptr);return;}
   if (wifi_form) {
     wifi_event(e);
     return;
   }
+  if(bluetooth_panel){bluetooth_event(e);return;}
+  if(time_panel){time_event(e);return;}
   if (e.type != platform::PlatformEvent::Type::KeyDown)
     return;
   using K = platform::KeyCode;
@@ -1738,25 +2020,27 @@ void settings_handle_event(const platform::PlatformEvent &e, SidebarState &,
     return;
   }
   notice = nullptr;
-  const int count = tab == 2 ? 5 : tab == 3 ? 7 : tab == 1 ? 4 : 6;
+  const int count = row_count();
   if (e.key == K::Tab) {
-    tab = (tab + 1) % 4;
+    static constexpr int order[]={0,1,4,2,3};
+    int current=0;while(current<4 && order[current]!=tab)++current;
+    tab=order[(current+1)%5];
     if(tab == 3) {target_content_section=0;storage_focus=false;content_render_key.clear();}
     selection = 0;
   } else if (e.key == K::Up)
     selection = (selection + count - 1) % count;
   else if (e.key == K::Down)
     selection = (selection + 1) % count;
-  else if (e.key == K::Left && (tab == 0 || tab == 2))
+  else if (e.key == K::Left && (tab == 0 || tab == 2 || (tab==4 && selection==3)))
     change(-1);
-  else if (e.key == K::Right && (tab == 0 || tab == 2))
+  else if (e.key == K::Right && (tab == 0 || tab == 2 || (tab==4 && selection==3)))
     change(1);
   else if (e.key == K::Enter) {
     if (selection == count - 1) {
       close();
       return;
     }
-    if (tab == 2 || tab == 3) {
+    if (tab == 2 || tab == 3 || tab == 4) {
       if (tab == 3 && selection == 0)
         open_choice(content_dropdown);
       else
@@ -1765,7 +2049,9 @@ void settings_handle_event(const platform::PlatformEvent &e, SidebarState &,
       open_choice(layout_dropdown);
     else if (tab == 1 && selection == 1)
       open_bindings();
-    else if (tab == 1 && selection == 2) {
+    else if (tab == 1 && advanced && selection == 2)
+      keyboard_remap_ui::open(overlay,*editor_ptr);
+    else if (tab == 1 && selection == (advanced?3:2)) {
       keyboard_config::reset();
       if (!keyboard_config::save())
         notice = "Could not save keyboard settings.";
@@ -1780,3 +2066,55 @@ void settings_handle_event(const platform::PlatformEvent &e, SidebarState &,
   }
   refresh();
 }
+
+void settings_begin_oobe(SidebarState &sidebar, EditorState &editor, bool force){
+  recover_saved_file("/spiffs/user_files/.oobe");std::ifstream saved("/spiffs/user_files/.oobe");std::string magic,edition;
+  if(!force && saved>>magic>>edition && magic=="LEAF_OOBE_1" && (edition=="basic" || edition=="beginner" || edition=="writer"))return;
+  settings_open(sidebar,editor);if(!overlay)return;lv_obj_add_flag(panel,LV_OBJ_FLAG_HIDDEN);
+  const auto &t=get_theme(editor.dark_theme);oobe_panel=lv_obj_create(overlay);lv_obj_set_size(oobe_panel,LV_PCT(100),LV_PCT(100));lv_obj_center(oobe_panel);lv_obj_set_style_radius(oobe_panel,0,0);lv_obj_set_style_border_width(oobe_panel,0,0);lv_obj_clear_flag(oobe_panel,LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_style_bg_color(oobe_panel,t.sidebar_bg,0);lv_obj_set_style_border_color(oobe_panel,t.sidebar_btn_hover,0);lv_obj_set_style_text_color(oobe_panel,t.sidebar_btn_text,0);
+  oobe_title=lv_label_create(oobe_panel);lv_obj_set_style_text_font(oobe_title,get_ui_font(24),0);lv_obj_align(oobe_title,LV_ALIGN_CENTER,0,-145);
+  oobe_image=lv_image_create(oobe_panel);lv_image_set_src(oobe_image,oobe_logo());lv_obj_set_style_image_recolor(oobe_image,t.sidebar_btn_text,0);lv_obj_set_style_image_recolor_opa(oobe_image,LV_OPA_COVER,0);lv_obj_align(oobe_image,LV_ALIGN_CENTER,0,-48);
+  oobe_detail=lv_label_create(oobe_panel);lv_obj_set_width(oobe_detail,570);lv_label_set_long_mode(oobe_detail,LV_LABEL_LONG_WRAP);lv_obj_set_style_text_font(oobe_detail,get_ui_font(16),0);lv_obj_set_style_text_align(oobe_detail,LV_TEXT_ALIGN_CENTER,0);lv_obj_align(oobe_detail,LV_ALIGN_CENTER,0,52);
+  for(int i=0;i<3;++i){oobe_buttons[i]=lv_btn_create(oobe_panel);lv_obj_set_size(oobe_buttons[i],170,42);lv_obj_align(oobe_buttons[i],LV_ALIGN_BOTTOM_MID,i?95:-95,-22);oobe_labels[i]=lv_label_create(oobe_buttons[i]);lv_obj_center(oobe_labels[i]);oobe_descriptions[i]=lv_label_create(oobe_buttons[i]);lv_obj_add_flag(oobe_descriptions[i],LV_OBJ_FLAG_HIDDEN);
+    oobe_icons[i]=lv_obj_create(oobe_buttons[i]);lv_obj_remove_style_all(oobe_icons[i]);lv_obj_set_size(oobe_icons[i],44,52);lv_obj_align(oobe_icons[i],LV_ALIGN_LEFT_MID,2,0);lv_obj_clear_flag(oobe_icons[i],LV_OBJ_FLAG_CLICKABLE);lv_obj_add_flag(oobe_icons[i],LV_OBJ_FLAG_HIDDEN);
+    static const lv_point_precise_t pencil[]={{7,43},{10,32},{30,7},{37,13},{16,38},{7,43},{10,32}};
+    static const lv_point_precise_t pencil_end[]={{27,11},{34,17}};
+    static const lv_point_precise_t pen[]={{9,43},{13,30},{31,8},{37,13},{19,35},{9,43},{13,30},{19,35}};
+    static const lv_point_precise_t pen_line[]={{15,36},{31,16},{35,19}};
+    static const lv_point_precise_t feather[]={{8,45},{16,30},{19,17},{27,8},{37,5},{33,17},{26,27},{16,30}};
+    static const lv_point_precise_t feather_shaft[]={{8,45},{19,26},{32,11}};
+    static const lv_point_precise_t feather_barb[]={{19,26},{27,25},{23,22},{31,19}};
+    auto line=[&](const lv_point_precise_t *points,uint32_t count){auto *shape=lv_line_create(oobe_icons[i]);lv_line_set_points(shape,points,count);lv_obj_set_style_line_color(shape,t.sidebar_btn_text,0);lv_obj_set_style_line_width(shape,2,0);lv_obj_set_style_line_rounded(shape,true,0);};
+    if(i==0){line(pencil,7);line(pencil_end,2);}else if(i==1){line(pen,8);line(pen_line,3);}else{line(feather,8);line(feather_shaft,3);line(feather_barb,4);}
+
+    lv_obj_add_event_cb(oobe_buttons[i],[](lv_event_t *event){oobe_choice=int(reinterpret_cast<intptr_t>(lv_event_get_user_data(event)));platform::PlatformEvent key{};key.type=platform::PlatformEvent::Type::KeyDown;key.key=platform::KeyCode::Enter;oobe_event(key);},LV_EVENT_CLICKED,reinterpret_cast<void *>(intptr_t(i)));}
+  oobe_show(0);
+}
+
+void settings_start_oobe(SidebarState &sidebar, EditorState &editor){settings_begin_oobe(sidebar,editor,false);}
+
+WritingExperience settings_writing_experience() {
+  recover_saved_file("/spiffs/user_files/.oobe");
+  std::ifstream in("/spiffs/user_files/.oobe");
+  std::string magic, edition;
+  if (!(in >> magic >> edition) || magic != "LEAF_OOBE_1") return WritingExperience::Basic;
+  if (edition == "writer") return WritingExperience::Writer;
+  if (edition == "beginner") return WritingExperience::Beginner;
+  return WritingExperience::Basic;
+}
+
+bool settings_set_writing_experience(WritingExperience experience) {
+  const char *edition;
+  switch (experience) {
+    case WritingExperience::Basic: edition = "basic"; break;
+    case WritingExperience::Beginner: edition = "beginner"; break;
+    case WritingExperience::Writer: edition = "writer"; break;
+    default: return false;
+  }
+  std::ofstream out("/spiffs/user_files/.oobe.tmp");
+  out << "LEAF_OOBE_1 " << edition << '\n';
+  out.close();
+  return out && replace_saved_file("/spiffs/user_files/.oobe.tmp", "/spiffs/user_files/.oobe");
+}
+void settings_rerun_oobe(SidebarState &sidebar, EditorState &editor){if(overlay)close();if(!overlay)settings_begin_oobe(sidebar,editor,true);}

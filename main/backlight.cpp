@@ -5,6 +5,12 @@
 #include "esp_timer.h"
 #include "nvs.h"
 #include <algorithm>
+#if CONFIG_LEAF_DISPLAY_ER_TFT050_9
+#include "boards/er_tft050_9.h"
+#include "boards/er_tft050_9_backlight_policy.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#endif
 
 namespace backlight {
 namespace {
@@ -16,12 +22,22 @@ constexpr auto timer = LEDC_TIMER_0;
 constexpr auto channel = LEDC_CHANNEL_0;
 constexpr const char* tag = "backlight";
 // Reset the previous PWM preference once: low duties could leave this board dark.
+#if CONFIG_LEAF_DISPLAY_ER_TFT050_9
+constexpr const char* brightness_key = "brightness_er1";
+#else
 constexpr const char* brightness_key = "brightness_v3";
+#endif
 int current = maximum, saved = maximum;
 int64_t save_at = 0;
 bool ready = false, pending = false;
 
-uint32_t duty(int value) { return (value * full_duty + 50) / 100; }
+uint32_t duty(int value) {
+#if CONFIG_LEAF_DISPLAY_ER_TFT050_9
+    return er_tft050_9::backlight_high_duty(value, full_duty);
+#else
+    return (value * full_duty + 50) / 100;
+#endif
+}
 
 void persist() {
     nvs_handle_t handle;
@@ -58,7 +74,11 @@ bool init(int gpio) {
     config.duty_resolution = LEDC_TIMER_10_BIT;
     // Allow longer enable pulses at low duty on the board's boost driver.
     // 20 kHz blanked below 80%; 1.2 kHz still blanked at 20%.
+#if CONFIG_LEAF_DISPLAY_ER_TFT050_9
+    config.freq_hz = 20000;
+#else
     config.freq_hz = 300;
+#endif
     config.clk_cfg = LEDC_USE_XTAL_CLK;
     esp_err_t result = ledc_timer_config(&config);
     if (result == ESP_OK) {
@@ -72,6 +92,11 @@ bool init(int gpio) {
         result = ledc_channel_config(&output);
     }
     if (result != ESP_OK) {
+#if CONFIG_LEAF_DISPLAY_ER_TFT050_9
+        er_tft050_9::backlight_enable(false);
+        ESP_LOGE(tag, "PWM unavailable: %s; backlight left disabled", esp_err_to_name(result));
+        return false;
+#else
         // Keep the prototype readable if PWM setup fails. Do not overwrite the
         // saved preference or prevent the rest of the application from starting.
         gpio_reset_pin(static_cast<gpio_num_t>(gpio));
@@ -80,9 +105,19 @@ bool init(int gpio) {
         current = maximum;
         ESP_LOGE(tag, "PWM unavailable: %s; using full brightness", esp_err_to_name(result));
         return false;
+#endif
     }
+#if CONFIG_LEAF_DISPLAY_ER_TFT050_9
+    // Settle the RC-filtered feedback bias before enabling the boost converter.
+    vTaskDelay(pdMS_TO_TICKS(10) + 1);
+    if (er_tft050_9::backlight_enable(true) != ESP_OK) return false;
+#endif
     ready = true;
+#if CONFIG_LEAF_DISPLAY_ER_TFT050_9
+    ESP_LOGI(tag, "Brightness %d%%; 20 kHz feedback PWM GPIO%d; maximum capped at tested 50%% HIGH (~25 mA)", current, gpio);
+#else
     ESP_LOGI(tag, "Brightness %d%%; hardware PWM 300 Hz on GPIO %d", current, gpio);
+#endif
     return true;
 }
 
@@ -123,7 +158,12 @@ void service(bool allow_save) {
 
 void shutdown() {
     if (pending) persist();
+#if CONFIG_LEAF_DISPLAY_ER_TFT050_9
+    er_tft050_9::backlight_enable(false);
+    if (ready) ledc_stop(speed, channel, 1);
+#else
     if (ready) ledc_stop(speed, channel, 0);
+#endif
     ready = false;
 }
 }

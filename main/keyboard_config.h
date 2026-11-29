@@ -3,7 +3,7 @@
 #include <string>
 namespace keyboard_config {
 constexpr int layout_count = 5;
-constexpr int action_count = 11;
+constexpr int action_count = 12;
 constexpr int backup_action = 8;
 void load();
 bool save();

@@ -11,6 +11,7 @@ idf_component_register(
         "ble_keyboard.cpp"
         "justtype/src/app.cpp"
         "justtype/src/settings.cpp"
+        "justtype/src/keyboard_remap_ui.cpp"
         "justtype/src/content.cpp"
         "justtype/src/spellcheck.cpp"
         "justtype/src/spelling/spellcheck_core.cpp"
@@ -59,6 +60,10 @@ idf_component_register(
         "justtype/src"
         "justtype/platforms"
 )
+
+if(CONFIG_LEAF_DISPLAY_ER_TFT050_9)
+    target_sources(${COMPONENT_LIB} PRIVATE "boards/er_tft050_9.cpp")
+endif()
 
 target_compile_features(${COMPONENT_LIB} PRIVATE cxx_std_17)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE

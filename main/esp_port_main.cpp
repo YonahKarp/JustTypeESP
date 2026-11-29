@@ -8,13 +8,21 @@
 
 static void justtype_task(void *) {
     App app;
+#if CONFIG_LEAF_DISPLAY_ER_TFT050_9
+    app.window_width = 854;
+    app.window_height = 480;
+#else
     app.window_width = 800;
     app.window_height = 480;
+#endif
 
     if (!init_app(app)) {
+        ESP_LOGE("justtype", "Application initialization failed");
+        vTaskDelete(nullptr);
         return;
     }
 
+    ESP_LOGI("justtype", "Editor initialized: %ldx%ld", (long)app.window_width, (long)app.window_height);
     run_app(app);
     shutdown_app(app);
 

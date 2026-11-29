@@ -1,5 +1,6 @@
 #include "ble_keyboard.h"
 
+#include <atomic>
 #include <cctype>
 #include <cstring>
 
@@ -29,6 +30,7 @@ esp_bd_addr_t candidate_address = {};
 esp_ble_addr_type_t candidate_type = BLE_ADDR_TYPE_PUBLIC;
 int candidate_rssi = -127;
 bool have_candidate = false;
+std::atomic<bluetooth_settings::Removal> removal_state{bluetooth_settings::Removal::Idle};
 
 bool name_looks_keyboard(const char* name) {
     char lower[64] = {};
@@ -110,6 +112,10 @@ void gap_callback(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t* param) {
         ESP_LOGW(kTag, "Numeric comparison %06lu cannot be confirmed without user input",
                  static_cast<unsigned long>(param->ble_security.key_notif.passkey));
         esp_ble_confirm_reply(param->ble_security.key_notif.bd_addr, false);
+        break;
+    case ESP_GAP_BLE_REMOVE_BOND_DEV_COMPLETE_EVT:
+        removal_state.store(param->remove_bond_dev_cmpl.status == ESP_BT_STATUS_SUCCESS
+            ? bluetooth_settings::Removal::Success : bluetooth_settings::Removal::Failed);
         break;
     case ESP_GAP_BLE_AUTH_CMPL_EVT:
         ESP_LOGI(kTag, "Pairing %s", param->ble_security.auth_cmpl.success ? "succeeded" : "failed");
@@ -250,4 +256,29 @@ bool start_ble_keyboard() {
         return false;
     }
     return xTaskCreate(scan_task, "ble_scan", 6144, nullptr, 2, nullptr) == pdPASS;
+}
+
+namespace bluetooth_settings {
+bool devices(std::vector<Address> &out) {
+    out.clear();
+    if (esp_bluedroid_get_status() != ESP_BLUEDROID_STATUS_ENABLED) return false;
+    int count = esp_ble_get_bond_device_num();
+    if (count < 0) return false;
+    if (!count) return true;
+    std::vector<esp_ble_bond_dev_t> bonds(static_cast<size_t>(count));
+    if (esp_ble_get_bond_device_list(&count, bonds.data()) != ESP_OK) return false;
+    for (int i = 0; i < count; ++i) {
+        Address address{}; std::memcpy(address.data(), bonds[i].bd_addr, address.size());
+        out.push_back(address);
+    }
+    return true;
+}
+bool forget(const Address &address) {
+    if (removal_state.load() == Removal::Pending) return false;
+    esp_bd_addr_t target; std::memcpy(target, address.data(), sizeof(target));
+    removal_state.store(Removal::Pending);
+    if (esp_ble_remove_bond_device(target) == ESP_OK) return true;
+    removal_state.store(Removal::Failed); return false;
+}
+Removal removal() { return removal_state.load(); }
 }

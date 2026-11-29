@@ -202,6 +202,7 @@ a native USB connection. The downloader works with the current hardware.
 Ctrl+N creates and opens a blank document in the main documents folder. Names
 start at `New File.txt`, then `New File 1.txt`, `New File 2.txt`, and so on,
 without replacing an existing file. Pending edits are saved before switching.
+With the sidebar open, Ctrl+N opens the new-folder dialog instead.
 
 Ctrl+O opens the file picker. Files appear newest modified first; typing filters
 their file and folder names, including nested folders. Up/Down selects a result,

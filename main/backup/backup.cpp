@@ -1,4 +1,5 @@
 #include "backup.h"
+#include "leaf_clock.h"
 #include "content_download.h"
 #include "backup_client_config.h"
 #include "cJSON.h"
@@ -38,7 +39,7 @@ namespace backup {
 namespace {
 using namespace leaf_backup;
 constexpr uint32_t Manual = 1, Link = 2, Forget = 4, Network = 8,
-                   Automatic = 16, Verify = 32, Content = 64, Scan = 128;
+                   Automatic = 16, Verify = 32, Content = 64, Scan = 128, Clock = 256;
 constexpr int64_t PeriodUs = 30LL * 60 * 1000000;
 constexpr const char *Scope = "https://www.googleapis.com/auth/drive.file";
 constexpr const char *Api = "https://www.googleapis.com/drive/v3/files";
@@ -461,6 +462,7 @@ bool connect(bool synchronize_clock = true) {
     for (unsigned n = 0; n < 15 && !cancelled(); ++n)
       if (esp_netif_sntp_sync_wait(pdMS_TO_TICKS(1000)) == ESP_OK) {
         clock_ready = true;
+        leaf_clock::mark_synced();
         break;
       }
     esp_netif_sntp_deinit();
@@ -1012,10 +1014,11 @@ void worker(void *) {
   int64_t next_due = esp_timer_get_time() + 30LL * 1000000;
   unsigned failures = 0;
   bool audit_pending = false;
+  bool startup_clock = valid_wifi(ssid,password);
 
   for (;;) {
-    TickType_t wait = portMAX_DELAY;
-    if (automatic && !refresh_token.empty()) {
+    TickType_t wait = startup_clock ? 0 : portMAX_DELAY;
+    if (!startup_clock && automatic && !refresh_token.empty()) {
       int64_t due = std::max(next_due, last_input.load() + 30LL * 1000000);
       wait = pdMS_TO_TICKS(
           std::clamp<int64_t>((due - esp_timer_get_time()) / 1000, 100, 30000));
@@ -1024,6 +1027,18 @@ void worker(void *) {
     if (stopping.load())
       break;
     uint32_t action = commands.exchange(0);
+    const bool request_clock=startup_clock || (action & Clock);
+    startup_clock=false;
+    if(request_clock && !clock_ready){
+      if(action & (Scan | Network | Content | Manual | Link | Verify | Forget))send(Clock);
+      else if(valid_wifi(ssid,password)){
+        std::string prior;{std::lock_guard<std::mutex> guard(mutex);prior=shared.message;}
+        terminal=false;error.clear();radio_deadline=esp_timer_get_time()+45LL*1000000;
+        const bool synced=connect();
+        ESP_LOGI("leaf_wifi","Startup clock sync %s",synced?"succeeded":"unavailable");
+        wifi_off();message(prior);
+      }
+    }
     if (action & Scan) {
       std::vector<std::string> networks;
       std::string result;
@@ -1080,6 +1095,7 @@ void worker(void *) {
         shared.wifi_connected = connected;
         shared.wifi_message = result;
       }
+      if(connected && !clock_ready)send(Clock);
       ESP_LOGI("leaf_wifi", "%s", result.c_str());
       message(result);
       publish(false);

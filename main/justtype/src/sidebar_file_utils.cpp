@@ -3,6 +3,7 @@
 #include "sidebar.h"
 #include "editor.h"
 #include "file_manager.h"
+#include "recently_deleted.h"
 #include <fstream>
 #include <cstring>
 
@@ -103,7 +104,8 @@ void delete_file(SidebarState& sidebar, EditorState& editor, int index) {
         }
         
         std::string deleted_name = item_folder.empty() ? item_name : (item_folder + "__" + item_name);
-        std::string deleted_path = editor.recently_deleted_dir + "/" + deleted_name;
+        std::string deleted_path = unique_deleted_path(editor.recently_deleted_dir, deleted_name);
+        if (deleted_path.empty()) return;
         
         if (std::rename(file_path.c_str(), deleted_path.c_str()) != 0) return;
         

@@ -1,10 +1,12 @@
 #include "international_font.h"
 #include "editor_font_sizes.h"
+#include "keyboard_remap.h"
 #include "content.h"
 #include "app.h"
 #include "backup/backup.h"
 #include "utf8_positions.h"
 #include "settings.h"
+#include "leaf_clock.h"
 #include "spellcheck.h"
 #include "serial_export.h"
 #include "keyboard_input.h"
@@ -840,6 +842,15 @@ static bool handle_shortcuts() {
         (platform::was_key_pressed(platform::KeyCode::N) ||
          platform::was_key_pressed(platform::KeyCode::O))) {
         const bool create = platform::was_key_pressed(platform::KeyCode::N);
+        if (create && g_sidebar.visible) {
+            keyboard_config::cancel_composition();
+            show_file_dialog(g_sidebar, g_editor, FILE_DIALOG_MODE_NEW_FOLDER);
+            if (g_sidebar.file_dialog_name_input) {
+                lv_group_add_obj(g_input_group, g_sidebar.file_dialog_name_input);
+                lv_group_focus_obj(g_sidebar.file_dialog_name_input);
+            }
+            return true;
+        }
         if (g_search.active) {
             close_search(g_search);
             lv_obj_add_flag(g_editor.search_container, LV_OBJ_FLAG_HIDDEN);
@@ -857,6 +868,11 @@ static bool handle_shortcuts() {
             if (!create_blank_document(g_editor, error)) quick_open_show(g_editor, g_input_group, error);
             else focus_editor_textarea();
         } else quick_open_show(g_editor, g_input_group);
+        return true;
+    }
+
+    if (ctrl && platform::was_key_pressed(platform::KeyCode::RerunSetup)) {
+        settings_rerun_oobe(g_sidebar, g_editor);
         return true;
     }
 
@@ -997,6 +1013,7 @@ bool init_app(App& app) {
 
     ensure_directory(user_files_dir);
     ensure_directory(recently_deleted_dir);
+    leaf_clock::load_zone();
     recover_document_saves(user_files_dir);
     ensure_shortcuts_file(user_files_dir);
 
@@ -1024,8 +1041,10 @@ bool init_app(App& app) {
     content::tick();
     spellcheck::init();
     keyboard_config::load();
+    keyboard_remap::load();
     serial_export::init();
     backup::init();
+    settings_start_oobe(g_sidebar, g_editor);
 
     // Age-based deletion requires a trusted RTC; the prototype clock resets each boot.
 

@@ -1,0 +1,162 @@
+{
+  "source": "User-provided breakout connection list, 2026-11-29; GPIOs traced through Waveshare SKU 27686 schematic",
+  "signals": [
+    {
+      "waveshare_j2_pin": 19,
+      "lcd_pin": 5,
+      "lcd_signal": "R0",
+      "esp32_gpio": 48
+    },
+    {
+      "waveshare_j2_pin": 20,
+      "lcd_pin": 6,
+      "lcd_signal": "R1",
+      "esp32_gpio": 47
+    },
+    {
+      "waveshare_j2_pin": 26,
+      "lcd_pin": 7,
+      "lcd_signal": "R2",
+      "esp32_gpio": 10
+    },
+    {
+      "waveshare_j2_pin": 27,
+      "lcd_pin": 8,
+      "lcd_signal": "R3",
+      "esp32_gpio": 9
+    },
+    {
+      "waveshare_j2_pin": 9,
+      "lcd_pin": 9,
+      "lcd_signal": "R4",
+      "esp32_gpio": 1
+    },
+    {
+      "waveshare_j2_pin": 31,
+      "lcd_pin": 13,
+      "lcd_signal": "G0",
+      "esp32_gpio": 8
+    },
+    {
+      "waveshare_j2_pin": 14,
+      "lcd_pin": 14,
+      "lcd_signal": "G1",
+      "esp32_gpio": 39
+    },
+    {
+      "waveshare_j2_pin": 15,
+      "lcd_pin": 15,
+      "lcd_signal": "G2",
+      "esp32_gpio": 38
+    },
+    {
+      "waveshare_j2_pin": 35,
+      "lcd_pin": 16,
+      "lcd_signal": "G3",
+      "esp32_gpio": 16
+    },
+    {
+      "waveshare_j2_pin": 17,
+      "lcd_pin": 17,
+      "lcd_signal": "G4",
+      "esp32_gpio": 5
+    },
+    {
+      "waveshare_j2_pin": 18,
+      "lcd_pin": 18,
+      "lcd_signal": "G5",
+      "esp32_gpio": 45
+    },
+    {
+      "waveshare_j2_pin": 21,
+      "lcd_pin": 21,
+      "lcd_signal": "B0",
+      "esp32_gpio": 21
+    },
+    {
+      "waveshare_j2_pin": 22,
+      "lcd_pin": 22,
+      "lcd_signal": "B1",
+      "esp32_gpio": 14
+    },
+    {
+      "waveshare_j2_pin": 23,
+      "lcd_pin": 23,
+      "lcd_signal": "B2",
+      "esp32_gpio": 13
+    },
+    {
+      "waveshare_j2_pin": 24,
+      "lcd_pin": 24,
+      "lcd_signal": "B3",
+      "esp32_gpio": 12
+    },
+    {
+      "waveshare_j2_pin": 25,
+      "lcd_pin": 25,
+      "lcd_signal": "B4",
+      "esp32_gpio": 11
+    },
+    {
+      "waveshare_j2_pin": 30,
+      "lcd_pin": 30,
+      "lcd_signal": "PCLK",
+      "esp32_gpio": 3
+    },
+    {
+      "waveshare_j2_pin": 32,
+      "lcd_pin": 32,
+      "lcd_signal": "HSYNC",
+      "esp32_gpio": 18
+    },
+    {
+      "waveshare_j2_pin": 33,
+      "lcd_pin": 33,
+      "lcd_signal": "VSYNC",
+      "esp32_gpio": 17
+    },
+    {
+      "waveshare_j2_pin": 13,
+      "lcd_pin": 34,
+      "lcd_signal": "DE",
+      "esp32_gpio": 40
+    },
+    {
+      "waveshare_j2_pin": 10,
+      "lcd_pin": 38,
+      "lcd_signal": "SPI SDA",
+      "esp32_gpio": 2
+    },
+    {
+      "waveshare_j2_pin": 11,
+      "lcd_pin": 39,
+      "lcd_signal": "SPI SCL",
+      "esp32_gpio": 42
+    },
+    {
+      "waveshare_j2_pin": 12,
+      "lcd_pin": 40,
+      "lcd_signal": "SPI CS",
+      "esp32_gpio": 41
+    }
+  ],
+  "reset": {
+    "waveshare_j2_pin": 6,
+    "lcd_pin": 37,
+    "expander": "TCA9554 P2/EXIO3"
+  },
+  "lcd_unused_data_to_gnd": [
+    10,
+    11,
+    12,
+    19,
+    20,
+    26,
+    27,
+    28
+  ],
+  "lcd_nc": [
+    31,
+    35
+  ]
+}

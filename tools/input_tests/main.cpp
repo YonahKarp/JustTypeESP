@@ -1,5 +1,6 @@
 #include "keyboard_input.h"
 #include "keyboard_config.h"
+#include "keyboard_remap.h"
 #include <cassert>
 #include <iostream>
 #include <string>
@@ -153,6 +154,33 @@ int main() {
     report(0, 0x29); report(0, 0);
     const auto escape = drain();
     assert(escape.size() == 2 && escape[0].key == Key::Escape && escape[1].type == Type::KeyUp);
+
+    auto custom=keyboard_remap::defaults();std::string reason;
+    assert(keyboard_remap::valid(custom,reason));
+    custom[0x29].target=0x04;
+    assert(!keyboard_remap::valid(custom,reason) && reason.find("Esc")!=std::string::npos);
+    custom[0x04].target=0x29;
+    assert(keyboard_remap::valid(custom,reason));
+    keyboard_remap::active=custom;
+    report(0,0x04);report(0,0);auto remapped_escape=drain();
+    assert(remapped_escape.size()==2 && remapped_escape[0].key==Key::Escape && remapped_escape[1].key==Key::Escape);
+    report(0,0x29);report(0,0);auto remapped_letter=drain();
+    assert(remapped_letter.size()==3 && remapped_letter[1].type==Type::TextInput && std::string(remapped_letter[1].text)=="a");
+    custom=keyboard_remap::defaults();custom[0x04].plain=0xf1;custom[0x04].shifted=0xd1;
+    keyboard_remap::active=custom;
+    report(0,0x04);report(0,0);auto lower=drain();
+    assert(lower.size()==3 && std::string(lower[1].text)=="\xc3\xb1");
+    report(2,0x04);report(0,0);auto upper=drain();
+    assert(upper.size()==3 && std::string(upper[1].text)=="\xc3\x91");
+    keyboard_remap::editing=true;keyboard_config::set_layout(1);
+    report(0,0x04);report(0,0);auto default_edit=drain();
+    assert(default_edit.size()==3 && std::string(default_edit[1].text)=="a");
+    keyboard_remap::editing=false;keyboard_config::reset();keyboard_remap::active=keyboard_remap::defaults();
+    custom=keyboard_remap::defaults();custom[0xe0].target=0xe2;custom[0xe2].target=0xe0;
+    assert(keyboard_remap::valid(custom,reason));keyboard_remap::active=custom;
+    report(0x01,0x04);auto swapped=drain();assert(!swapped.empty() && swapped[0].modifiers.alt && !swapped[0].modifiers.ctrl);
+    report(0,0);drain();keyboard_remap::active=keyboard_remap::defaults();
+    std::cout << "Custom character, shifted output, required-key validation, modifier swaps and default edit mode passed\n";
     std::cout << "Duplicate HID slots emit exactly one press and release per key\n";
     std::cout << "Buffered HID order, queue pressure, releases and disconnect passed\n";
     std::cout << "Command modal-release edges and Escape/backtick/tilde sequences passed\n";

@@ -7,11 +7,18 @@
 #define LV_CONF_H
 
 #include <stdint.h>
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
 
 /*====================
    DISPLAY SETTINGS
  *====================*/
+#if CONFIG_LEAF_DISPLAY_ER_TFT050_9
+#define LV_HOR_RES_MAX 854
+#else
 #define LV_HOR_RES_MAX 800
+#endif
 #define LV_VER_RES_MAX 480
 #define LV_COLOR_DEPTH 16
 
