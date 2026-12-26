@@ -332,15 +332,19 @@ static void handle_text_selection() {
     bool alt_right = alt && !shift && !ctrl && platform::is_key_pressed(platform::KeyCode::Right);
 
     if (alt_left_state.should_act(alt_left, now)) {
-        int32_t new_pos = find_line_start(text, cur_pos);
-        lv_textarea_set_cursor_pos(focused, new_pos);
-        g_selection_start = -1;
+        int32_t new_pos = textarea_get_line_start(g_editor.textarea);
+        if (new_pos >= 0) {
+            lv_textarea_set_cursor_pos(focused, (uint32_t)new_pos);
+            g_selection_start = -1;
+        }
     }
 
     if (alt_right_state.should_act(alt_right, now)) {
-        int32_t new_pos = find_line_end(text, utf8_length(text), cur_pos);
-        lv_textarea_set_cursor_pos(focused, new_pos);
-        g_selection_start = -1;
+        int32_t new_pos = textarea_get_line_end(g_editor.textarea);
+        if (new_pos >= 0) {
+            lv_textarea_set_cursor_pos(focused, (uint32_t)new_pos);
+            g_selection_start = -1;
+        }
     }
 
     if (alt_left || alt_right) return;

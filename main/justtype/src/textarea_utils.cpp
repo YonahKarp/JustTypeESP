@@ -138,3 +138,72 @@ bool textarea_add_text_with_limit(lv_obj_t* textarea, const char* text, size_t m
     lv_textarea_add_text(textarea, truncated.c_str());
     return true;
 }
+
+int32_t textarea_get_line_start(lv_obj_t* textarea) {
+    if (!textarea || !lv_obj_check_type(textarea, &lv_textarea_class)) {
+        return -1;
+    }
+
+    // Getting the textarea's internal label
+    lv_obj_t* label = lv_textarea_get_label(textarea);
+    if (!label) return -1;
+
+    // Ensure the text wrapping is up to date
+    lv_obj_update_layout(textarea);
+
+    uint32_t curr_pos = lv_textarea_get_cursor_pos(textarea);
+
+    // First we get the visual X/Y position of the text cursor
+    lv_point_t curr_pnt;
+    lv_label_get_letter_pos(label, curr_pos, &curr_pnt);
+
+    // And then get the X/Y position at the left edge of the label
+    lv_point_t line_start_pnt = {
+        .x = 0,
+        .y = curr_pnt.y + 2 // If we just get the letter's Y, it sometimes picks the letter above it 🤷
+    };
+
+    // Return the character index is at this position?
+    return lv_label_get_letter_on(label, &line_start_pnt, true);
+}
+
+int32_t textarea_get_line_end(lv_obj_t* textarea) {
+    if (!textarea || !lv_obj_check_type(textarea, &lv_textarea_class)) {
+        return -1;
+    }
+
+    // Getting the textarea's internal label
+    lv_obj_t* label = lv_textarea_get_label(textarea);
+    if (!label) return -1;
+
+    // Ensure the text wrapping is up to date
+    lv_obj_update_layout(textarea);
+
+    uint32_t curr_pos = lv_textarea_get_cursor_pos(textarea);
+
+    // First we get the visual X/Y position of the text cursor
+    lv_point_t curr_pnt;
+    lv_label_get_letter_pos(label, curr_pos, &curr_pnt);
+
+    // And then get the X/Y position at the right edge of the label
+    lv_point_t line_end_pnt = {
+        .x = lv_obj_get_content_width(label),
+        .y = curr_pnt.y + 2 // If we just get the letter's Y, it sometimes picks the letter above it 🤷
+    };
+
+    // What character index is at this position?
+    int32_t end_pos = lv_label_get_letter_on(label, &line_end_pnt, true);
+
+    // Make sure the character we've landed on isn't a newline and the cursor
+    // stays on the current line.
+    const char* txt = lv_textarea_get_text(textarea);
+    if (end_pos > curr_pos && end_pos > 0) {
+        lv_point_t end_pnt;
+        lv_label_get_letter_pos(label, end_pos, &end_pnt);
+        if (end_pnt.y > curr_pnt.y) {
+            end_pos--;
+        }
+    }
+
+    return end_pos;
+}
